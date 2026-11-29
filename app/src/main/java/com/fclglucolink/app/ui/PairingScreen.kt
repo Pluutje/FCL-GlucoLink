@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -112,11 +114,20 @@ fun PairingScreen(
     } else {
         remember { mutableStateOf<CareSensAirScanResult?>(null) }
     }
-    val displayedDevices = if (showAllDevices || pairingFilter == null) {
+    // RONDE 274 (op verzoek, na een live-melding waarbij dezelfde fysieke CareSens Air-sensor
+    // per ongeluk voor BEIDE slots geselecteerd werd — zie PairingScreen.kt's kdoc hieronder bij
+    // `otherSlotDeviceAddress` voor de volledige analyse) — een sensor die al aan de ANDERE slot
+    // gekoppeld is, kan an sich best zichtbaar zijn in de BLE-scan (hij zendt nog gewoon), maar
+    // nogmaals KIEZEN ervoor zou twee drivers op hetzelfde fysieke apparaat laten vechten. Daarom
+    // hier al uitfilteren — voorkomt het probleem helemaal, in plaats van het achteraf te moeten
+    // herstellen.
+    val otherSlot = if (slot == SensorSlot.A) SensorSlot.B else SensorSlot.A
+    val otherSlotDeviceAddress by settings.deviceAddress(otherSlot).collectAsState(initial = null)
+    val displayedDevices = (if (showAllDevices || pairingFilter == null) {
         foundDevices
     } else {
         foundDevices.filter { pairingFilter!!(safeDeviceName(context, it), it.address) }
-    }
+    }).filter { it.address != otherSlotDeviceAddress }
     // 31/07/2026 (editor, na een echte koppelpoging tegen een sensor die al
     // aan een ANDERE telefoon verbonden was) — de meeste CGM/meter-sensoren
     // staan maar 1 actieve BLE-verbinding tegelijk toe, dus "niets gevonden"
@@ -124,6 +135,47 @@ fun PairingScreen(
     // een tijdje zoeken zonder resultaat — meteen tonen zou de normale,
     // korte opstart-vertraging van een scan onnodig verontrustend maken.
     var showNothingFoundHint by remember { mutableStateOf(false) }
+
+    // RONDE 274 (op verzoek, vangnet naast het uitfilteren hierboven) — het
+    // filter op `displayedDevices` dekt het normale pad af, maar
+    // `otherSlotDeviceAddress` komt binnen via een Flow die een moment
+    // "initial = null" kan zijn vlak na het openen van dit scherm, en een
+    // toekomstige aanroeper zou in theorie ooit buiten `displayedDevices` om
+    // een device kunnen doorgeven. Daarom hier, vlak vóór het echte koppelen,
+    // nog een keer dezelfde check — met een expliciete bevestigingsdialoog
+    // i.p.v. de poging stilzwijgend te blokkeren, zodat de gebruiker zelf kan
+    // beslissen als hij toch zeker weet dat het de juiste sensor is.
+    var pendingDuplicateDevice by remember { mutableStateOf<BluetoothDevice?>(null) }
+
+    fun pairWith(device: BluetoothDevice) {
+        driver.stopPairing()
+        scope.launch {
+            settings.setSelectedSensor(slot, sensorType)
+            // 02/08/2026 (editor) — het opruimen van oude
+            // metingen van een VORIGE sensor gebeurt bewust
+            // niet hier (dat zou bij een normale
+            // sensorvervanging ook nog geldige, recente
+            // historie wegvegen) — zie
+            // GlucoseReadingStore.trimFrom()'s kdoc en de
+            // aanroep in BleConnectionService.kt, die pas
+            // opruimt zodra de EERSTE meting van deze nieuwe
+            // sensor daadwerkelijk binnenkomt.
+            settings.setDeviceAddress(slot, device.address)
+            // Meteen de koppelservice starten — niet wachten
+            // tot een volgende app-herstart (zie kdoc bij
+            // startBleConnectionService()/MainActivity).
+            startBleConnectionService(context)
+            onPaired()
+        }
+    }
+
+    fun onDeviceTapped(device: BluetoothDevice) {
+        if (device.address == otherSlotDeviceAddress) {
+            pendingDuplicateDevice = device
+        } else {
+            pairWith(device)
+        }
+    }
 
     DisposableEffect(sensorType) {
         onDispose { driver.stopPairing() }
@@ -280,27 +332,8 @@ fun PairingScreen(
                 items(displayedDevices) { device ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                        driver.stopPairing()
-                        scope.launch {
-                            settings.setSelectedSensor(slot, sensorType)
-                            // 02/08/2026 (editor) — het opruimen van oude
-                            // metingen van een VORIGE sensor gebeurt bewust
-                            // niet hier (dat zou bij een normale
-                            // sensorvervanging ook nog geldige, recente
-                            // historie wegvegen) — zie
-                            // GlucoseReadingStore.trimFrom()'s kdoc en de
-                            // aanroep in BleConnectionService.kt, die pas
-                            // opruimt zodra de EERSTE meting van deze nieuwe
-                            // sensor daadwerkelijk binnenkomt.
-                            settings.setDeviceAddress(slot, device.address)
-                            // Meteen de koppelservice starten — niet wachten
-                            // tot een volgende app-herstart (zie kdoc bij
-                            // startBleConnectionService()/MainActivity).
-                            startBleConnectionService(context)
-                            onPaired()
-                        }
-                    }) {
+                        onClick = { onDeviceTapped(device) }
+                    ) {
                         ListItem(
                             headlineContent = { Text(safeDeviceName(context, device) ?: device.address) },
                             supportingContent = { Text(device.address) }
@@ -333,6 +366,31 @@ fun PairingScreen(
                 )
             }
         }
+    }
+
+    pendingDuplicateDevice?.let { device ->
+        AlertDialog(
+            onDismissRequest = { pendingDuplicateDevice = null },
+            title = { Text("Already linked to ${otherSlot.displayLabel}") },
+            text = {
+                Text(
+                    "This device (${device.address}) is currently linked to " +
+                        "${otherSlot.displayLabel}. Pairing it here too would make " +
+                        "both slots try to connect to the same physical sensor. " +
+                        "Link it anyway?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val d = pendingDuplicateDevice
+                    pendingDuplicateDevice = null
+                    if (d != null) pairWith(d)
+                }) { Text("Link anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDuplicateDevice = null }) { Text("Cancel") }
+            }
+        )
     }
 }
 

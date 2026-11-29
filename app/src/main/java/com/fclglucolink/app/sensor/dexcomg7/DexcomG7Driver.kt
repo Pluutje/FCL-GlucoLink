@@ -25,6 +25,7 @@ import com.fclglucolink.app.logging.DiagnosticFileLogger
 import com.fclglucolink.app.sensor.ConnectionState
 import com.fclglucolink.app.sensor.GlucoseReading
 import com.fclglucolink.app.sensor.SensorDriver
+import com.fclglucolink.app.sensor.SensorEndOfWearScheduler
 import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.ble.AapsSlotSchedule
@@ -208,6 +209,12 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
     @Volatile private var connectCalledAtMs = 0L
     @Volatile private var quickRetryCount = 0
     @Volatile private var lastQuickRetryAtMs = 0L
+    // RONDE 262 — was de GATT-verbinding in deze poging echt open (STATE_CONNECTED)? Zo niet
+    // (status 62/133, bv. na autoConnect), dan is de sensor net niet bereikbaar geweest en
+    // is een tweede poging na 2 s goedkoop. Plus de laatst bekende signaalsterkte (dBm) voor de log.
+    @Volatile private var connectedThisAttempt = false
+    @Volatile private var lastSeenRssi: Int? = null
+    @Volatile private var lastConnectedRssi: Int? = null
     // RONDE 228 — koppelverzoek werd getoond en niet op tijd bevestigd: geen bewijs van een
     // verouderde bond, dus tellen deze mislukkingen niet mee voor removeBond().
     @Volatile private var pairingTimedOut = false
@@ -438,7 +445,8 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
         // afgebroken sessie toch pas bij het volgende venster weer te bereiken).
         private const val FAILED_CONNECT_MIN_RETRY_MS = 60_000L
         // RONDE 224 — snelle herkansing na een korte, mislukte verbinding (zie [quickRetryCount]).
-        private const val QUICK_RETRY_DELAY_MS = 1_500L
+        // RONDE 262 — 2 s (was 1,5 s): ook na autoConnect-mislukkingen (status 62/133) opnieuw proberen.
+        private const val QUICK_RETRY_DELAY_MS = 2_000L
         private const val QUICK_RETRY_MAX = 3
         private const val QUICK_RETRY_MAX_SESSION_MS = 20_000L
         private const val QUICK_RETRY_CHAIN_GAP_MS = 120_000L
@@ -1006,6 +1014,7 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
                 val sameName = !knownName.isNullOrBlank() && seenName == knownName
                 if ((sameAddress || sameName) && !resolved) {
                     resolved = true
+                    lastSeenRssi = result.rssi
                     runCatching { scanner.stopScan(this) }
                     connectScanCallback = null
                     if (!seenName.isNullOrBlank()) scope.launch { runCatching { settings.setDexcomG7DeviceName(slot, seenName) } }
@@ -1312,6 +1321,8 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
                 return@launch
             }
             connectCalledAtMs = System.currentTimeMillis()
+            connectedThisAttempt = false
+            lastConnectedRssi = null
             val callback = GattCallback(scope, settings)
             val gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 device.connectGatt(appCtx, autoConnect, callback, BluetoothDevice.TRANSPORT_LE)
@@ -1330,6 +1341,13 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
         private val scope: CoroutineScope,
         private val settings: AppSettings
     ) : BluetoothGattCallback() {
+
+        override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                lastConnectedRssi = rssi
+                DiagnosticFileLogger.log("DexcomG7: signaalsterkte tijdens verbinding $rssi dBm (RONDE 262)")
+            }
+        }
 
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             when (newState) {
@@ -1362,8 +1380,11 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
                         "DexcomG7: verbinding gestart, poging $attemptNumber sinds de laatste meting/start, " +
                             "mislukt op rij=$consecutiveFailedConnects, " +
                             (if (previousAttemptStartedAtMs > 0L) "${(nowAttempt - previousAttemptStartedAtMs) / 1000}s na de vorige poging" else "eerste poging") +
-                            ", bondState=${gatt.device.bondState}"
+                            ", bondState=${gatt.device.bondState}, scan-rssi=${lastSeenRssi ?: "?"}dBm"
                     )
+                    connectedThisAttempt = true
+                    // RONDE 262 — signaalsterkte meten voor de log (geen effect op de verbinding).
+                    runCatching { gatt.readRemoteRssi() }
                     gatt.discoverServices()
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -1412,7 +1433,8 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
                             }
                             val attemptSecs = if (attemptStartedAtMs > 0L) (System.currentTimeMillis() - attemptStartedAtMs) / 1000 else -1L
                             DiagnosticFileLogger.log(
-                                "DexcomG7: poging $attemptNumber mislukt na ${attemptSecs}s, reden: ${lastFailureReason ?: "verbinding verbroken door sensor of telefoon (status=$status)"}"
+                                "DexcomG7: poging $attemptNumber mislukt na ${attemptSecs}s, reden: ${lastFailureReason ?: "verbinding verbroken door sensor of telefoon (status=$status)"}" +
+                                    ", verbinding was open=$connectedThisAttempt, rssi=${lastConnectedRssi ?: lastSeenRssi ?: "?"}dBm"
                             )
                             lastFailureReason = null
                             DiagnosticFileLogger.log(
@@ -1458,14 +1480,21 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
                             val quickKnownSensor = runBlocking {
                                 runCatching { settings.getDexcomG7ConfirmedAddressOnce(slot) }.getOrNull()
                             } == address
+                            // RONDE 262 — verbinding was open: telt de tijd sinds het openen (niet sinds
+                            // connectGatt, want bij autoConnect kan dat minuten eerder zijn). Verbinding is
+                            // nooit open gegaan (status 62/133): ook meteen opnieuw proberen.
+                            val quickSessionOk = if (connectedThisAttempt) {
+                                attemptStartedAtMs > 0L && nowQuick - attemptStartedAtMs < QUICK_RETRY_MAX_SESSION_MS
+                            } else {
+                                true
+                            }
                             val quickRetry = quickKnownSensor && !staleBondRecoveryActive && connectCalledAtMs > 0L &&
-                                nowQuick - connectCalledAtMs < QUICK_RETRY_MAX_SESSION_MS &&
-                                quickRetryCount < QUICK_RETRY_MAX
+                                quickSessionOk && quickRetryCount < QUICK_RETRY_MAX
                             if (quickRetry) {
                                 quickRetryCount++
                                 lastQuickRetryAtMs = nowQuick
                                 DiagnosticFileLogger.log(
-                                    "DexcomG7: korte verbinding mislukt — snelle herkansing $quickRetryCount/$QUICK_RETRY_MAX over ${QUICK_RETRY_DELAY_MS}ms (RONDE 224)"
+                                    "DexcomG7: verbinding mislukt (status=$status, open=$connectedThisAttempt) — snelle herkansing $quickRetryCount/$QUICK_RETRY_MAX over ${QUICK_RETRY_DELAY_MS}ms (RONDE 224/262)"
                                 )
                             }
                             // RONDE 237 — een sensor die nog nooit een meting gaf (eerste koppeling):
@@ -2360,6 +2389,24 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
                     if (oldSerial != null && oldStartedAtMs != null && firmware.serial > 0 && firmware.serial == oldSerial) {
                         settings.setDexcomG7SessionStartedAtMs(slot, oldStartedAtMs)
                         DiagnosticFileLogger.log("DexcomG7: zelfde serienr ($oldSerial) bevestigd na verse bond — looptijd-reset ongedaan gemaakt (RONDE 185)")
+                    }
+                    // RONDE 271 (op verzoek: "de echte einde melding die mag bij elke nieuwe
+                    // sensor activatie in de agenda komen") — pas HIER, NA de eventuele
+                    // looptijd-reset-correctie hierboven, anders zou bij dezelfde fysieke sensor
+                    // de (dan alweer achterhaalde) net-gereset starttijd gebruikt worden in plaats
+                    // van de teruggezette oude. [firmware.maxRuntimeDays] komt rechtstreeks van de
+                    // sensor zelf (zie DexcomG7Protocol.kt's FirmwareVersionRx), -1 als niet
+                    // aanwezig.
+                    if (firmware.maxRuntimeDays > 0) {
+                        appContext?.let { ctx ->
+                            val sessionStartedAtMs = settings.dexcomG7SessionStartedAtMs(slot).first()
+                            if (sessionStartedAtMs != null) {
+                                SensorEndOfWearScheduler.scheduleIfNeeded(
+                                    ctx, settings, slot, "Dexcom G7",
+                                    sessionStartedAtMs + firmware.maxRuntimeDays * 24L * 60 * 60 * 1000
+                                )
+                            }
+                        }
                     }
                     return
                 }

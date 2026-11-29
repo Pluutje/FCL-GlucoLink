@@ -25,6 +25,7 @@ import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.sensor.ConnectionState
 import com.fclglucolink.app.sensor.GlucoseReading
 import com.fclglucolink.app.sensor.SensorDriver
+import com.fclglucolink.app.sensor.SensorEndOfWearScheduler
 import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.ble.AapsSlotSchedule
@@ -1753,7 +1754,18 @@ class CareSensAirDriver(private val slot: SensorSlot) : SensorDriver {
                     // AppSettings.Keys.CARESENS_SENSOR_STARTED_AT_MS.
                     val sensorStartedAtMs = System.currentTimeMillis() - info.elapsedSecs * 1000L
                     sensorStartedAtMsUnknown = false
-                    scope.launch { settings.setCareSensAirSensorStartedAtMs(slot, sensorStartedAtMs) }
+                    scope.launch {
+                        settings.setCareSensAirSensorStartedAtMs(slot, sensorStartedAtMs)
+                        // RONDE 271 (op verzoek: "de echte einde melding die mag bij elke nieuwe
+                        // sensor activatie in de agenda komen") — CareSens Air's draagtijd is een
+                        // vaste, bekende 15 dagen (zelfde constante als CareSensAirStatusScreen.kt's
+                        // endDateText-berekening), dus hier direct berekenbaar.
+                        appContext?.let { ctx ->
+                            SensorEndOfWearScheduler.scheduleIfNeeded(
+                                ctx, settings, slot, "CareSens Air", sensorStartedAtMs + 15L * 24 * 60 * 60 * 1000
+                            )
+                        }
+                    }
                     val appInfoC = appInfoChar ?: return
                     retry(gatt) { writeCharacteristicCompat(gatt, appInfoC, buildAskSensorInfoCommand()) }
                 }

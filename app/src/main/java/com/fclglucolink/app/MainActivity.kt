@@ -1,10 +1,14 @@
 package com.fclglucolink.app
 
 import android.Manifest
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.nfc.NfcAdapter
+import android.nfc.Tag
+import android.nfc.tech.NfcV
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -34,6 +38,7 @@ import androidx.core.content.ContextCompat
 import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.sensor.ble.BleConnectionService
 import com.fclglucolink.app.sensor.ble.ConnectionWatchdog
+import com.fclglucolink.app.sensor.libre3.Libre3NfcBridge
 import com.fclglucolink.app.ui.FclGlucoLinkNavHost
 import com.fclglucolink.app.ui.theme.FCLGlucoLinkTheme
 import kotlinx.coroutines.flow.first
@@ -125,6 +130,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    // RONDE 266 (Task A fase 1a) — NFC-foreground-dispatch: zolang de app open/op de
+    // voorgrond staat, gaat een getikte tag rechtstreeks naar onNewIntent() hieronder i.p.v.
+    // naar Android's generieke "kies een app"-scherm. Alleen NfcV (ISO15693) als tech-filter,
+    // zie Libre3NfcReader.kt's kdoc — Libre's patch is een NFC-V/ISO15693-tag.
+    override fun onResume() {
+        super.onResume()
+        val adapter = NfcAdapter.getDefaultAdapter(this) ?: return
+        val intent = Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // FLAG_MUTABLE is hier bewust GEEN afwijking van de rest van de app z'n voorkeur voor
+        // FLAG_IMMUTABLE — Android vult de EXTRA_TAG van een foreground-dispatch PendingIntent
+        // pas bij aflevering in, dat vereist mutable (zelfde als Android's eigen NFC-voorbeelden).
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val techLists = arrayOf(arrayOf(NfcV::class.java.name))
+        runCatching { adapter.enableForegroundDispatch(this, pendingIntent, null, techLists) }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        runCatching { NfcAdapter.getDefaultAdapter(this)?.disableForegroundDispatch(this) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val tag: Tag? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
+        } else {
+            @Suppress("DEPRECATION") intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
+        }
+        tag?.let { Libre3NfcBridge.onTagDiscovered(it) }
     }
 }
 

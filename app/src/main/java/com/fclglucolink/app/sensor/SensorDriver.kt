@@ -58,7 +58,13 @@ enum class SensorType(val displayName: String, val implemented: Boolean) {
 
     // RONDE 256 — geen eigen Bluetooth: neemt de xDrip-broadcast van JugglucoNG over (Libre 3 / 3 Plus,
     // 1-minuutdata) voor opslag, gladmaken en analyse. Zie sensor/juggluco/JugglucoDriver.kt.
-    JUGGLUCO_LIBRE3("Juggluco (Libre 3, 1-min)", implemented = true)
+    // RONDE 263 — name without "Juggluco": the helper app behind this (direct connection or
+    // broadcast) is an implementation detail, not something the user needs to see in the name.
+    // RONDE 274 (op verzoek: "de 'Test' moet uit de naam worden gehaald") — native NFC-activering
+    // (fase 1b) is nu gebouwd en live getest, dit is geen testfunctie meer. "(1-min, TEST)" weg;
+    // "1-min" was puur een interne herinnering dat dit de 1-minuutdata-variant is (i.t.t. de 5-min
+    // AAPS-momentopname), geen onderscheid dat de gebruiker in de sensorkeuze nodig heeft.
+    JUGGLUCO_LIBRE3("FreeStyle Libre 3", implemented = true)
 }
 
 /**
@@ -117,7 +123,17 @@ data class GlucoseReading(
     val sensorStartedAtMs: Long,
     val sensorType: SensorType,
     val rawSensorMgdl: Double = glucoseMgdl,
-    val calibratedMgdl: Double = glucoseMgdl
+    val calibratedMgdl: Double = glucoseMgdl,
+    // RONDE 264 (hernoemd na feedback: dit betekent NIET per se "is naar AAPS gestuurd" — zie
+    // BleConnectionService.kt's aapsForwardLoopForLibre3()'s kdoc) — gezet op de ene 1-minuut-
+    // Libre3-meting per 5-minuten-cyclus die als "de 5-minuten-momentopname" gekozen is, voor
+    // ELKE Libre3-slot, ook als die slot niet de AAPS-actieve slot is (zo is in de grafiek altijd
+    // te zien welke meting bij een echte 5-minuten-cyclus zou horen — handig om bijvoorbeeld de
+    // betrouwbaarheid van een net gestarte sensor in de niet-zendende slot te beoordelen). Of hij
+    // ook DAADWERKELIJK naar AAPS ging hangt apart af van settings.aapsActiveSlot op dat moment.
+    // Voor elke andere sensor (die toch al zelf op 5-minuten-cadans zit) blijft dit simpelweg
+    // ongebruikt — standaard false, nooit expliciet gezet.
+    val isFiveMinuteSample: Boolean = false
 )
 
 sealed interface ConnectionState {

@@ -17,3 +17,7 @@ dexcom_apk/
 
 # Lokaal archief (niet in git)
 _archief/
+
+# Abbott Libre 3 (own builds only, do not publish): security library and app keys
+app/src/main/jniLibs/arm64-v8a/liblibre3extension.so
+app/src/main/assets/libre3/

@@ -26,13 +26,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.sensor.SensorType
+import com.fclglucolink.app.update.LibreHulpInstaller
+import com.fclglucolink.app.update.UpdateInstaller
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 /**
  * 30/07/2026 (editor) — sensorkeuzemenu. Niet-geïmplementeerde sensoren
@@ -86,6 +90,12 @@ fun SensorSelectionScreen(
 ) {
     var pendingSwitchTarget by remember { mutableStateOf<SensorType?>(null) }
     var pendingClear by remember { mutableStateOf(false) }
+    // RONDE 263 — zie LibreHulpInstaller.kt's kdoc: LibreHulp (de onzichtbare JugglucoNG-drager
+    // voor de Libre 3-beveiligingsstap) moet aanwezig zijn vóórdat je dit type kunt kiezen.
+    var pendingLibreHulpInstall by remember { mutableStateOf<SensorType?>(null) }
+    var libreHulpInstallBusy by remember { mutableStateOf(false) }
+    var libreHulpInstallError by remember { mutableStateOf<String?>(null) }
+    val installScope = rememberCoroutineScope()
 
     // 29/08/2026 (editor, RONDE 164, op verzoek om het kiezen van de
     // virtuele sensor (en de andere) onder een expert-modus te zetten, zodat
@@ -136,6 +146,11 @@ fun SensorSelectionScreen(
                         if (!sensor.implemented) return@SensorCard
                         when {
                             sensor == activeSensor -> onReopenActive()
+                            // RONDE 263 — alleen bij het KIEZEN van dit type (niet bij het terug
+                            // openen van het al actieve type hierboven) checken of LibreHulp er is;
+                            // die is pas nodig zodra je dit type daadwerkelijk gaat gebruiken.
+                            sensor == SensorType.JUGGLUCO_LIBRE3 && !LibreHulpInstaller.isInstalled(context) ->
+                                pendingLibreHulpInstall = sensor
                             activeSensor == null -> onSensorChosen(sensor)
                             else -> pendingSwitchTarget = sensor
                         }
@@ -199,6 +214,77 @@ fun SensorSelectionScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingClear = false }) { Text(tr("Cancel", "Annuleren")) }
+            }
+        )
+    }
+
+    // RONDE 263 — zie LibreHulpInstaller.kt. Na een geslaagde start van Android's eigen
+    // installatiescherm sluiten we dit dialoogje gewoon: GlucoLink kan niet weten wanneer de
+    // gebruiker daar zelf op "Installeren" tikt, dus de gebruiker kiest de Libre 3 na afloop
+    // gewoon opnieuw (de aanwezigheidscheck hierboven slaat dan niet meer aan).
+    val libreHulpTarget = pendingLibreHulpInstall
+    // RONDE 263 (bugfix) — `tr()` leest een CompositionLocal, dus die moet hier (binnen deze
+    // @Composable functie) opgehaald worden, niet verderop in de `onClick`-lambda (geen
+    // @Composable context) — anders compileert dit niet ("invocations can only happen from the
+    // context of a @Composable function").
+    val needsInstallPermissionMessage = tr(
+        "Allow \"Install unknown apps\" for FCLGlucoLink first " +
+            "(Android settings), then try again.",
+        "Zet eerst \"Onbekende apps installeren\" aan voor " +
+            "FCLGlucoLink (Android-instellingen), probeer het dan " +
+            "opnieuw."
+    )
+    if (libreHulpTarget != null) {
+        AlertDialog(
+            onDismissRequest = { if (!libreHulpInstallBusy) pendingLibreHulpInstall = null },
+            title = { Text(tr("LibreHulp needed", "LibreHulp nodig")) },
+            text = {
+                Text(
+                    tr(
+                        "The Libre 3 needs a small helper app (LibreHulp) for its security step. " +
+                            "Download and install it now?",
+                        "De Libre 3 heeft een klein hulpappje (LibreHulp) nodig voor de " +
+                            "beveiligingsstap. Nu downloaden en installeren?"
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !libreHulpInstallBusy,
+                    onClick = {
+                        libreHulpInstallBusy = true
+                        installScope.launch {
+                            when (val result = LibreHulpInstaller.downloadAndLaunchInstall(context)) {
+                                is UpdateInstaller.InstallLaunchResult.Launched ->
+                                    pendingLibreHulpInstall = null
+                                is UpdateInstaller.InstallLaunchResult.NeedsInstallPermission ->
+                                    libreHulpInstallError = needsInstallPermissionMessage
+                                is UpdateInstaller.InstallLaunchResult.Failed ->
+                                    libreHulpInstallError = result.message
+                                is UpdateInstaller.InstallLaunchResult.DowngradeBlocked -> Unit // n.v.t. hier
+                            }
+                            libreHulpInstallBusy = false
+                        }
+                    }
+                ) { Text(if (libreHulpInstallBusy) tr("Downloading…", "Downloaden…") else tr("Install", "Installeren")) }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !libreHulpInstallBusy,
+                    onClick = { pendingLibreHulpInstall = null }
+                ) { Text(tr("Cancel", "Annuleren")) }
+            }
+        )
+    }
+
+    val installError = libreHulpInstallError
+    if (installError != null) {
+        AlertDialog(
+            onDismissRequest = { libreHulpInstallError = null },
+            title = { Text(tr("Could not install LibreHulp", "LibreHulp installeren mislukt")) },
+            text = { Text(installError) },
+            confirmButton = {
+                TextButton(onClick = { libreHulpInstallError = null }) { Text(tr("OK", "OK")) }
             }
         )
     }
@@ -280,9 +366,9 @@ private fun SensorCard(sensor: SensorType, isActive: Boolean, onClick: () -> Uni
                     )
                     sensor == SensorType.JUGGLUCO_LIBRE3 -> Text(
                         tr(
-                            "No pairing. Takes the readings that JugglucoNG sends (Libre 3, 1-minute data). " +
+                            "No pairing. 1-minute data from a FreeStyle Libre 3. " +
                                 "Use the free slot, not the AAPS slot. Never goes to AAPS.",
-                            "Geen koppeling. Neemt de metingen over die JugglucoNG stuurt (Libre 3, 1-minuutdata). " +
+                            "Geen koppeling. 1-minuutdata van een FreeStyle Libre 3. " +
                                 "Gebruik het vrije slot, niet het AAPS-slot. Gaat nooit naar AAPS."
                         ),
                         color = MaterialTheme.colorScheme.secondary

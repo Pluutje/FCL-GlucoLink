@@ -118,9 +118,67 @@ private val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+/** RONDE 264 — versie 8 -> 9: nieuwe `sentToAaps`-kolom op `glucose_readings`, zie
+ *  GlucoseReadingEntity.kt's kdoc bij dat veld. Expliciete SQL-DEFAULT 0 (anders dan de
+ *  nullable kolommen hierboven): "niet verzonden" is voor elke bestaande rij van vóór deze
+ *  kolom gewoon feitelijk waar, geen betekenisverlies dus. */
+private val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `glucose_readings` ADD COLUMN `sentToAaps` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+/** RONDE 264 (BUGFIX/hernoeming na feedback) — versie 9 -> 10: `sentToAaps` bleek een
+ *  verwarrende naam zodra de 5-minuten-momentopname ook los van het AAPS-zenden zichtbaar
+ *  moest zijn in de grafiek (ook voor een Libre3-slot die niet de AAPS-actieve slot is) — zie
+ *  GlucoseReadingEntity.kt's kdoc bij `isFiveMinuteSample`. Bewust GEEN `RENAME COLUMN` (dat
+ *  vereist SQLite 3.25+; dit project's minSdk 26 bundelt een oudere SQLite die dat nog niet
+ *  kent).
+ *
+ *  28/11/2026 (editor, RONDE 264, CRASH-FIX na live-crashlog: "Migration didn't properly
+ *  handle: glucose_readings ... Found: ... sentToAaps=...") — de eerste versie van deze
+ *  migratie liet de oude `sentToAaps`-kolom gewoon ongebruikt in de tabel staan, in de
+ *  veronderstelling dat Room een kolom die niet (meer) in de entity staat negeert. Dat is
+ *  ONJUIST gebleken: Room's opstart-schemacontrole vergelijkt de ECHTE tabelkolommen met de
+ *  kolommen die de entity nu verwacht in BEIDE richtingen — een overgebleven kolom die de
+ *  entity niet meer kent is voor die controle even fataal als een ontbrekende, en gooit
+ *  `IllegalStateException` meteen bij het eerste databasecontact (crash direct bij opstarten,
+ *  precies zoals gemeld). SQLite (en dus deze minSdk-26-app) kan een kolom niet direct
+ *  verwijderen (`DROP COLUMN` bestaat hier niet), dus de tabel moet herbouwd worden: een
+ *  nieuwe tabel zonder `sentToAaps`, de data overkopiëren, de oude tabel weg, de nieuwe
+ *  hernoemen — het standaardpatroon voor een kolom verwijderen in SQLite. */
+private val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `glucose_readings` ADD COLUMN `isFiveMinuteSample` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE `glucose_readings` SET `isFiveMinuteSample` = `sentToAaps`")
+        db.execSQL(
+            "CREATE TABLE `glucose_readings_new` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`glucoseMgdl` REAL NOT NULL, " +
+                "`trendMgdlPerMin` REAL NOT NULL, " +
+                "`timestampMs` INTEGER NOT NULL, " +
+                "`sensorStartedAtMs` INTEGER NOT NULL, " +
+                "`sensorType` TEXT NOT NULL, " +
+                "`rawSensorMgdl` REAL, " +
+                "`calibratedMgdl` REAL, " +
+                "`slot` TEXT, " +
+                "`isFiveMinuteSample` INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL(
+            "INSERT INTO `glucose_readings_new` " +
+                "(id, glucoseMgdl, trendMgdlPerMin, timestampMs, sensorStartedAtMs, sensorType, " +
+                "rawSensorMgdl, calibratedMgdl, slot, isFiveMinuteSample) " +
+                "SELECT id, glucoseMgdl, trendMgdlPerMin, timestampMs, sensorStartedAtMs, sensorType, " +
+                "rawSensorMgdl, calibratedMgdl, slot, isFiveMinuteSample FROM `glucose_readings`"
+        )
+        db.execSQL("DROP TABLE `glucose_readings`")
+        db.execSQL("ALTER TABLE `glucose_readings_new` RENAME TO `glucose_readings`")
+    }
+}
+
 @Database(
     entities = [GlucoseReadingEntity::class, CalibrationEntryEntity::class, SensorSwitchEventEntity::class],
-    version = 8,
+    version = 10,
     exportSchema = false
 )
 abstract class FclGlucoLinkDatabase : RoomDatabase() {
@@ -138,7 +196,7 @@ abstract class FclGlucoLinkDatabase : RoomDatabase() {
                     context.applicationContext,
                     FclGlucoLinkDatabase::class.java,
                     "fclglucolink.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build().also { instance = it }
             }
     }
 }

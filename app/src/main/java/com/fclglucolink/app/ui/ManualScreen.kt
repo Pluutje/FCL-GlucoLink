@@ -632,8 +632,8 @@ enum class ManualTopic(
                     "zonder dat verandert hoe AAPS data ontvangt."
             ),
             ManualSection(
-                headingEn = "Available now: CareSens Air, Dexcom G6, and Dexcom G7 / ONE+",
-                headingNl = "Nu beschikbaar: CareSens Air, Dexcom G6, en Dexcom G7 / ONE+",
+                headingEn = "Available now: CareSens Air, Dexcom G6, Dexcom G7 / ONE+, and FreeStyle Libre 3",
+                headingNl = "Nu beschikbaar: CareSens Air, Dexcom G6, Dexcom G7 / ONE+, en FreeStyle Libre 3",
                 bodyEn = "CareSens Air: scan the QR code printed on the sensor " +
                     "packaging, then pick it from the Bluetooth list. " +
                     "Android will then ask for a Bluetooth pairing PIN — " +
@@ -648,7 +648,12 @@ enum class ManualTopic(
                     "Dexcom G7 / " +
                     "ONE+: enter the 4-digit pairing code printed on the " +
                     "sensor applicator, then pick it from the Bluetooth " +
-                    "list.",
+                    "list.\n\n" +
+                    "FreeStyle Libre 3: no Bluetooth pairing at all — hold " +
+                    "the back of the phone against the sensor (NFC) for a " +
+                    "moment to activate and link it. The same NFC tap is " +
+                    "also how you reconnect after a disconnect, and how " +
+                    "you link the next sensor once this one runs out.",
                 bodyNl = "CareSens Air: scan de QR-code die op de " +
                     "sensorverpakking staat, en kies 'm dan uit de " +
                     "Bluetooth-lijst. Android vraagt daarna om een " +
@@ -664,7 +669,13 @@ enum class ManualTopic(
                     "Dexcom G7 / ONE+: " +
                     "voer de 4-cijferige koppelcode in die op de " +
                     "sensorapplicator staat, en kies 'm dan uit de " +
-                    "Bluetooth-lijst."
+                    "Bluetooth-lijst.\n\n" +
+                    "FreeStyle Libre 3: helemaal geen Bluetooth-koppeling — " +
+                    "houd de achterkant van de telefoon even tegen de " +
+                    "sensor (NFC) om 'm te activeren en te koppelen. " +
+                    "Diezelfde NFC-tik gebruik je ook om opnieuw te " +
+                    "verbinden na een ontkoppeling, en om de volgende " +
+                    "sensor te koppelen zodra deze afloopt."
             ),
             ManualSection(
                 headingEn = "Planned, not available yet",
@@ -673,14 +684,14 @@ enum class ManualTopic(
                     "picker so the eventual switch is easy, but choosing " +
                     "it today shows a message that its connection support " +
                     "hasn't been built yet — pick CareSens Air, Dexcom G6, " +
-                    "Dexcom G7 / ONE+, or the BG simulator below in the " +
-                    "meantime.",
+                    "Dexcom G7 / ONE+, FreeStyle Libre 3, or the BG " +
+                    "simulator below in the meantime.",
                 bodyNl = "Accu-Chek SmartGuide. Die staat al in de sensorkeuze " +
                     "zodat de uiteindelijke overstap makkelijk is, maar hem " +
                     "nu kiezen toont een melding dat de " +
                     "verbindingsondersteuning nog niet gebouwd is — kies in " +
                     "de tussentijd CareSens Air, Dexcom G6, Dexcom G7 / " +
-                    "ONE+, of de BG-simulator hieronder."
+                    "ONE+, FreeStyle Libre 3, of de BG-simulator hieronder."
             ),
             ManualSection(
                 headingEn = "BG simulator (virtual sensor)",
@@ -928,6 +939,38 @@ enum class ManualTopic(
                     "BG-simulator zodra je die niet meer nodig hebt om te " +
                     "testen, zodat hij niet per ongeluk gekozen kan worden. " +
                     "Elk sensortype is standaard zichtbaar."
+            ),
+            ManualSection(
+                headingEn = "Sensor-end calendar reminder",
+                headingNl = "Sensor-eind-agendaherinnering",
+                bodyEn = "One app-wide switch (tap the card to open it) puts a " +
+                    "silent calendar reminder at the moment a sensor reaches " +
+                    "the end of its wear time — for every active sensor, in " +
+                    "either slot, at once (Dexcom G6 with an Anubis " +
+                    "transmitter excepted, since it has no real end time).",
+                bodyNl = "Eén app-brede schakelaar (tik de kaart open) plaatst " +
+                    "een stille agendaherinnering op het moment dat een " +
+                    "sensor het einde van zijn draagtijd bereikt — voor elke " +
+                    "actieve sensor, in beide sloten tegelijk (Dexcom G6 met " +
+                    "een Anubis-transmitter uitgezonderd, die kent geen " +
+                    "echte eindtijd)."
+            ),
+            ManualSection(
+                headingEn = "Presoak reminder",
+                headingNl = "Presoak-melding",
+                bodyEn = "A nested sub-setting, only visible once the switch " +
+                    "above is on: an extra reminder some time before the " +
+                    "sensor-end reminder, with its own slider (0 to 72 " +
+                    "hours) for how far ahead. Only placed for FreeStyle " +
+                    "Libre 3 and CareSens Air — the only sensors you " +
+                    "insert/replace yourself ahead of time.",
+                bodyNl = "Een geneste sub-instelling, alleen zichtbaar zodra de " +
+                    "schakelaar hierboven aan staat: een extra melding een " +
+                    "tijdje vóór de sensor-eind-melding, met een eigen " +
+                    "schuif (0 tot 72 uur) voor hoe ver van tevoren. Wordt " +
+                    "alleen geplaatst bij FreeStyle Libre 3 en CareSens Air " +
+                    "— de enige sensoren die je zelf vooraf plaatst/" +
+                    "vervangt."
             )
         )
     ),

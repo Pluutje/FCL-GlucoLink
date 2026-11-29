@@ -66,7 +66,14 @@ data class GlucoseReadingEntity(
     // buiten het 48u-venster vallen — een kortstondig, zichzelf
     // herstellend "gat" in de historie, geen blijvend dataverlies (de
     // "Combi"-tab, die ongefilterd blijft, toont ze gewoon door).
-    val slot: String? = null
+    val slot: String? = null,
+    // RONDE 264 — zie GlucoseReading.isFiveMinuteSample's kdoc (hernoemd van `sentToAaps`: dit
+    // veld betekent "is de gekozen 5-minuten-momentopname", niet per se "is ook echt verzonden"
+    // — zie MIGRATION_9_10). NOT NULL met DEFAULT 0: anders dan rawSensorMgdl/calibratedMgdl/
+    // slot hierboven is er hier geen bestaand-gedrag-mogelijk-verlies-risico bij oude rijen —
+    // "nog niet als momentopname gekozen" is voor elke rij van vóór deze kolom simpelweg
+    // feitelijk juist (die kolom bestond nog niet, dus kon ook niets markeren).
+    val isFiveMinuteSample: Boolean = false
 )
 
 fun GlucoseReading.toEntity(slot: SensorSlot): GlucoseReadingEntity = GlucoseReadingEntity(
@@ -77,7 +84,8 @@ fun GlucoseReading.toEntity(slot: SensorSlot): GlucoseReadingEntity = GlucoseRea
     sensorType = sensorType.name,
     rawSensorMgdl = rawSensorMgdl,
     calibratedMgdl = calibratedMgdl,
-    slot = slot.name
+    slot = slot.name,
+    isFiveMinuteSample = isFiveMinuteSample
 )
 
 fun GlucoseReadingEntity.toReading(): GlucoseReading = GlucoseReading(
@@ -87,5 +95,6 @@ fun GlucoseReadingEntity.toReading(): GlucoseReading = GlucoseReading(
     sensorStartedAtMs = sensorStartedAtMs,
     sensorType = runCatching { SensorType.valueOf(sensorType) }.getOrDefault(SensorType.CARESENS_AIR),
     rawSensorMgdl = rawSensorMgdl ?: glucoseMgdl,
-    calibratedMgdl = calibratedMgdl ?: glucoseMgdl
+    calibratedMgdl = calibratedMgdl ?: glucoseMgdl,
+    isFiveMinuteSample = isFiveMinuteSample
 )

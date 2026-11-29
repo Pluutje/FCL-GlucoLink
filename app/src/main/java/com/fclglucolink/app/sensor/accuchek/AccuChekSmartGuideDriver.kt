@@ -24,6 +24,7 @@ import com.fclglucolink.app.logging.DiagnosticFileLogger
 import com.fclglucolink.app.sensor.ConnectionState
 import com.fclglucolink.app.sensor.GlucoseReading
 import com.fclglucolink.app.sensor.SensorDriver
+import com.fclglucolink.app.sensor.SensorEndOfWearScheduler
 import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.TrendCalculator
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -653,7 +655,19 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
                                     warningByteOf(cgmStatus.flags),
                                     now
                                 )
-                                AppSettings(ctx).setAccuChekSessionStartAtMs(slot, sensorStartTimeMs)
+                                val settingsForStart = AppSettings(ctx)
+                                settingsForStart.setAccuChekSessionStartAtMs(slot, sensorStartTimeMs)
+                                // RONDE 271 — zie de uitgebreide kdoc bij CHAR_CGM_SESSION_RUN_TIME
+                                // hieronder: de twee uitlezingen (starttijd hier, totale duur daar)
+                                // komen in niet-gegarandeerde volgorde binnen, dus ook hier proberen
+                                // voor het geval de duur al eerder binnenkwam.
+                                val runTimeMinutesIfKnown = settingsForStart.accuChekSessionRunTimeMinutes(slot).first()
+                                if (runTimeMinutesIfKnown != null) {
+                                    SensorEndOfWearScheduler.scheduleIfNeeded(
+                                        ctx, settingsForStart, slot, "Accu-Chek SmartGuide",
+                                        sensorStartTimeMs + runTimeMinutesIfKnown * 60_000L
+                                    )
+                                }
                                 // 02/10/2026 (editor, RONDE 208) — zie kdoc bij
                                 // [handleRacpResponse]'s zelfde aanroep hieronder
                                 // voor het volledige verhaal: deze CGM Status-
@@ -672,8 +686,26 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
                         DiagnosticFileLogger.log("AccuChekSmartGuide: CGM Session Run Time=$runTimeMinutes minutes")
                         if (ctx != null) {
                             scope.launch {
-                                runCatching { AppSettings(ctx).setAccuChekSessionRunTimeMinutes(slot, runTimeMinutes) }
-                                    .onFailure { DiagnosticFileLogger.log("AccuChekSmartGuide: persisting run time failed: $it") }
+                                runCatching {
+                                    val settings = AppSettings(ctx)
+                                    settings.setAccuChekSessionRunTimeMinutes(slot, runTimeMinutes)
+                                    // RONDE 271 (op verzoek: "de echte einde melding die mag bij
+                                    // elke nieuwe sensor activatie in de agenda komen") — dit is
+                                    // de enige plek waar de door het APPARAAT ZELF gerapporteerde
+                                    // TOTALE sessieduur bekend wordt (CGM Session Run Time, BLE
+                                    // SIG 0x2AAB) — geen gok nodig, net als G7's maxRuntimeDays.
+                                    // sensorStartTimeMs kan al bekend zijn (CHAR_CGM_STATUS, zie
+                                    // hierboven) of nog niet — de volgorde van beide uitlezingen
+                                    // in de queue is niet gegarandeerd, dus hier de OPGESLAGEN
+                                    // waarde lezen i.p.v. aannemen dat ze al klaarstaat.
+                                    val sessionStartedAtMs = settings.accuChekSessionStartAtMs(slot).first()
+                                    if (sessionStartedAtMs != null) {
+                                        SensorEndOfWearScheduler.scheduleIfNeeded(
+                                            ctx, settings, slot, "Accu-Chek SmartGuide",
+                                            sessionStartedAtMs + runTimeMinutes * 60_000L
+                                        )
+                                    }
+                                }.onFailure { DiagnosticFileLogger.log("AccuChekSmartGuide: persisting run time failed: $it") }
                             }
                         }
                     }

@@ -17,6 +17,7 @@ import com.fclglucolink.app.prediction.GlucosePredictionPoint
 import com.fclglucolink.app.prediction.PREDICTION_HORIZON_MINUTES
 import com.fclglucolink.app.prediction.computeGlucosePrediction
 import com.fclglucolink.app.sensor.GlucoseReading
+import com.fclglucolink.app.sensor.SensorType
 import com.github.mikephil.charting.charts.LineChart
 import com.github.mikephil.charting.components.LimitLine
 import com.github.mikephil.charting.components.XAxis
@@ -473,11 +474,29 @@ fun GlucoseChart(
                     else -> aboveRangeRedColorArgb
                 }
             }
+            // RONDE 264 — Libre3 levert elke minuut een meting, maar alleen een deel daarvan
+            // gaat daadwerkelijk (om de 5 minuten) naar AAPS (zie BleConnectionService.kt's
+            // aapsForwardLoopForLibre3()/GlucoseReading.isFiveMinuteSample). Op verzoek: de
+            // 1-minuut-lijn blijft doorlopend zichtbaar, maar een stip komt alleen op de
+            // gekozen 5-minuten-momentopnamen — niet op elke 1-minuut-meting, en ONGEACHT of
+            // die momentopname ook daadwerkelijk naar AAPS ging (zie BleConnectionService.kt's
+            // RONDE-264-kdoc: dat laatste hangt af van welke slot de AAPS-actieve slot is, maar
+            // de grafiek moet de 5-minuten-cyclus altijd laten zien, ook voor een niet-zendende
+            // slot). Voor elke andere sensor (die toch al zelf op 5-minuten-cadans zit en altijd
+            // verzendt als de slot actief is) blijft dit gedrag exact zoals voorheen: gewoon een
+            // stip op elk punt.
+            val circleColorsForMain = readings.mapIndexed { i, r ->
+                if (r.sensorType == SensorType.JUGGLUCO_LIBRE3 && !r.isFiveMinuteSample) {
+                    android.graphics.Color.TRANSPARENT
+                } else {
+                    segmentColors[i]
+                }
+            }
             val dataSet = LineDataSet(entries, "BG").apply {
                 setColors(segmentColors)
                 setDrawCircles(true)
                 circleRadius = 3f
-                setCircleColors(segmentColors)
+                setCircleColors(circleColorsForMain)
                 setDrawCircleHole(false)
                 setDrawValues(false)
                 setDrawIcons(false) // 11/08/2026 (editor, RONDE 96) — zie kdoc bij bandDataSet hierboven.
@@ -945,6 +964,21 @@ fun DualGlucoseChart(
 
             val dataSets = mutableListOf<ILineDataSet>(bandDataSet)
 
+            // RONDE 264 — zie GlucoseChart()'s zelfde aanpassing hierboven: Libre3 toont hier
+            // ook een doorlopende 1-minuut-lijn met een stip alleen op de gekozen 5-minuten-
+            // momentopnamen (ONGEACHT of ze ook daadwerkelijk naar AAPS gingen). Voor elke
+            // andere sensor (geen enkele transparant punt, want isFiveMinuteSample is dan altijd
+            // ongebruikt/false én sensorType nooit JUGGLUCO_LIBRE3) blijft dit gedrag exact
+            // zoals voorheen.
+            val circleColorsA = readingsA.map { r ->
+                if (r.sensorType == SensorType.JUGGLUCO_LIBRE3 && !r.isFiveMinuteSample) android.graphics.Color.TRANSPARENT
+                else colorAArgb
+            }
+            val circleColorsB = readingsB.map { r ->
+                if (r.sensorType == SensorType.JUGGLUCO_LIBRE3 && !r.isFiveMinuteSample) android.graphics.Color.TRANSPARENT
+                else colorBArgb
+            }
+
             if (entriesA.isNotEmpty()) {
                 dataSets += LineDataSet(entriesA, "slot-A").apply {
                     setColor(colorAArgb)
@@ -956,7 +990,7 @@ fun DualGlucoseChart(
                     // nagenoeg samenvallen.
                     setDrawCircles(true)
                     circleRadius = 3f
-                    setCircleColor(colorAArgb)
+                    setCircleColors(circleColorsA)
                     setDrawCircleHole(false)
                     setDrawValues(false)
                     setDrawIcons(false) // 11/08/2026 (editor, RONDE 96) — zie kdoc bij bandDataSet hierboven.
@@ -984,7 +1018,7 @@ fun DualGlucoseChart(
                     // lijn laat op de "gaten" ook gewoon Slot A's lijn zien.
                     setDrawCircles(true)
                     circleRadius = 3.6f
-                    setCircleColor(colorBArgb)
+                    setCircleColors(circleColorsB)
                     setDrawCircleHole(true)
                     circleHoleRadius = 1.6f
                     setCircleHoleColor(android.graphics.Color.TRANSPARENT)

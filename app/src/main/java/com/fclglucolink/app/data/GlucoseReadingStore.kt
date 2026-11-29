@@ -106,4 +106,9 @@ class GlucoseReadingStore(context: Context) {
     suspend fun trimFrom(timestampMs: Long, slot: SensorSlot) {
         dao.deleteFromForSlot(timestampMs, slot.name)
     }
+
+    /** RONDE 264 — zie GlucoseReadingDao.markFiveMinuteSample()'s kdoc. */
+    suspend fun markFiveMinuteSample(timestampMs: Long, slot: SensorSlot) {
+        dao.markFiveMinuteSample(timestampMs, slot.name)
+    }
 }

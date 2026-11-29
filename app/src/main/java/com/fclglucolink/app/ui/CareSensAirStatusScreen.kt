@@ -94,8 +94,9 @@ fun CareSensAirStatusScreen(
     val sensorStartedAtMs by settings.careSensAirSensorStartedAtMs(slot).collectAsState(initial = null)
     val lastConnectedAtMs by settings.careSensAirLastConnectedAtMs(slot).collectAsState(initial = null)
     val fifteenDaysMs = 15L * 24 * 60 * 60 * 1000
-    val endDateText = sensorStartedAtMs?.let {
-        SimpleDateFormat("dd-MM HH:mm", Locale.getDefault()).format(Date(it + fifteenDaysMs))
+    val sensorEndMs = sensorStartedAtMs?.let { it + fifteenDaysMs }
+    val endDateText = sensorEndMs?.let {
+        SimpleDateFormat("dd-MM HH:mm", Locale.getDefault()).format(Date(it))
     } ?: "—"
 
     // 24/09/2026 (editor, RONDE 181) — zie StatusScreen.kt's DiagnosticsCard()
@@ -148,6 +149,12 @@ fun CareSensAirStatusScreen(
                 stability = stability,
                 sensorNote = sensorNoteText
             )
+
+            // RONDE 271 (op verzoek: "zowel de libre data en de presoak kaart moeten natuurlijk
+            // bij de algemene instellingen komen") — de presoak-kaart zelf staat niet meer hier,
+            // maar op SettingsScreen.kt (met een eigen kaart per slot dat CareSens Air of
+            // FreeStyle Libre 3 draait). Dit scherm blijft wel de bron van [sensorEndMs] voor die
+            // kaart: CareSens Air's vaste 15-dagen-draagtijd, hierboven al berekend.
 
             OutlinedButton(onClick = onManageSensor, modifier = Modifier.fillMaxWidth()) {
                 Text("Start / switch sensor")

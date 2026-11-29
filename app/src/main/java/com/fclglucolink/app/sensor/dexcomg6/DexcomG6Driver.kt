@@ -25,6 +25,7 @@ import com.fclglucolink.app.logging.DiagnosticFileLogger
 import com.fclglucolink.app.sensor.ConnectionState
 import com.fclglucolink.app.sensor.GlucoseReading
 import com.fclglucolink.app.sensor.SensorDriver
+import com.fclglucolink.app.sensor.SensorEndOfWearScheduler
 import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.ble.AapsSlotSchedule
@@ -1370,6 +1371,35 @@ class DexcomG6Driver(private val slot: SensorSlot) : SensorDriver {
                         // Keys.DEXCOM_G6_SESSION_START_CONFIRMED_AT_MS's kdoc
                         // en dexcomG6StatusText() in DexcomG6StatusScreen.kt.
                         settings.setDexcomG6SessionStartConfirmedAtMs(slot, System.currentTimeMillis())
+                        // RONDE 271 (op verzoek: "de echte einde melding die mag bij elke nieuwe
+                        // sensor activatie in de agenda komen") — draagtijd: het door de
+                        // transmitter zelf gerapporteerde getal als dat bekend is (stock G6, zie
+                        // dexcomG6TypicalSensorDays's kdoc), anders de Anubis-terugval
+                        // (dexcomG6ExpectedLifespanDays, default 14d) — zelfde bron die
+                        // computeBreakOutDecayFactor() elders al voor dit doel gebruikt.
+                        // RONDE 274 (op verzoek: "hij moet alleen de eind melding plaatsen bij
+                        // alle sensoren (muv de anubis g6 want die heeft geen eindtijd)") — een
+                        // Anubis-transmitter heeft geen echt, door de hardware bepaald einde: het
+                        // "einde" hierboven is dan altijd de gebruiker's eigen gok
+                        // (dexcomG6ExpectedLifespanDays), niet iets wat de sensor zelf meldt (zoals
+                        // bij een stock G6/CareSens Air/Libre3/G7/Accu-Chek SmartGuide wél het
+                        // geval is). Daarom hier NIET aanroepen voor Anubis, ongeacht de "Sensor-
+                        // eind-agendaherinnering"-schakelaar (zie SensorEndOfWearScheduler.kt's
+                        // eigen gate — die weet niets van transmitter-types, dus deze uitzondering
+                        // moet hier bij de aanroeper gebeuren).
+                        appContext?.let { ctx ->
+                            val days = settings.getDexcomG6TypicalSensorDaysOnce(slot)
+                                ?: settings.getDexcomG6ExpectedLifespanDaysOnce(slot)
+                            val transmitterType = DexcomG6TransmitterType.fromTypicalSensorDays(
+                                settings.getDexcomG6TypicalSensorDaysOnce(slot)
+                            )
+                            if (transmitterType != DexcomG6TransmitterType.ANUBIS) {
+                                SensorEndOfWearScheduler.scheduleIfNeeded(
+                                    ctx, settings, slot, "Dexcom G6",
+                                    System.currentTimeMillis() + days * 24L * 60 * 60 * 1000
+                                )
+                            }
+                        }
                         // 09/08/2026 (editor, RONDE 69) — zie
                         // Keys.DEXCOM_G6_LAST_CONFIRMED_SENSOR_CODE's kdoc:
                         // bewaart de code van de HUIDIGE sensor voor de

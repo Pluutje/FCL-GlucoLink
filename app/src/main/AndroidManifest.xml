@@ -165,9 +165,23 @@
          toestemmingsscherm de eerste keer, deze permissie omzeilt dat niet. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- RONDE 266 (Task A fase 1a) — voor het zelf uitlezen van een Libre3-NFC-tag
+         (Libre3NfcReader.kt). required="false": een toestel zonder NFC-hardware moet de app
+         gewoon kunnen installeren, de Libre3-sensor werkt dan verder over BLE zoals nu. -->
+    <uses-permission android:name="android.permission.NFC" />
+
+    <!-- RONDE 269 (Task A fase 4) — voor de stille presoak-agendaherinnering
+         (SensorPresoakScheduler.kt). Alleen gevraagd/gebruikt als de gebruiker de presoak-optie
+         daadwerkelijk aanzet. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+
     <uses-feature
         android:name="android.hardware.bluetooth_le"
         android:required="true" />
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
 
     <application
         android:name=".FclGlucoLinkApp"
@@ -287,6 +301,15 @@
              Bewust exported="false", net als de watchdog hierboven. -->
         <receiver
             android:name=".sensor.ble.PredictiveReconnectAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- 28/11/2026 (editor, RONDE 264) — zie Libre3FiveMinuteAlarm.kt's kdoc: dezelfde
+             Doze-vrije-wekker-architectuur als PredictiveReconnectAlarmReceiver hierboven, maar
+             voor de Libre3-5-minuten-poort in BleConnectionService.kt's
+             aapsForwardLoopForLibre3(). Bewust exported="false", net als die andere wekker. -->
+        <receiver
+            android:name=".sensor.ble.Libre3FiveMinuteAlarmReceiver"
             android:enabled="true"
             android:exported="false" />
 

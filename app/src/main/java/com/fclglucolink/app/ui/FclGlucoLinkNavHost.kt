@@ -17,6 +17,7 @@ import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.caresensair.CareSensAirNative
 import com.fclglucolink.app.sensor.ble.ConnectionStatusBridge
 import com.fclglucolink.app.sensor.ConnectionState
+import com.fclglucolink.app.sensor.libre3.Libre3StateStore
 import com.fclglucolink.app.startBleConnectionService
 import com.fclglucolink.app.stopBleConnectionService
 import kotlinx.coroutines.launch
@@ -77,6 +78,10 @@ private val ROUTE_DEXCOM_G7_STATUS = "$BASE_DEXCOM_G7_STATUS/{slot}"
 // kdoc, zelfde patroon als ROUTE_DEXCOM_G7_STATUS hierboven.
 private const val BASE_ACCUCHEK_STATUS = "accuchek_smartguide_status"
 private val ROUTE_ACCUCHEK_STATUS = "$BASE_ACCUCHEK_STATUS/{slot}"
+// RONDE 263 (TEST) — zie Libre3StatusScreen.kt's kdoc, zelfde patroon als
+// ROUTE_ACCUCHEK_STATUS hierboven.
+private const val BASE_LIBRE3_STATUS = "libre3_status"
+private val ROUTE_LIBRE3_STATUS = "$BASE_LIBRE3_STATUS/{slot}"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_ABOUT = "about"
 // 13/08/2026 (editor, RONDE 106) — geen slot-argument nodig, zie
@@ -220,6 +225,8 @@ fun FclGlucoLinkNavHost() {
         // hierboven, i.p.v. in de `else`-fallback naar SensorSelectionScreen
         // te vallen.
         SensorType.ACCUCHEK_SMARTGUIDE -> slotRoute(BASE_ACCUCHEK_STATUS, slot)
+        // RONDE 263 (TEST) — zie Libre3StatusScreen.kt's kdoc, zelfde patroon als hierboven.
+        SensorType.JUGGLUCO_LIBRE3 -> slotRoute(BASE_LIBRE3_STATUS, slot)
         else -> slotRoute(BASE_SENSOR_SELECTION, slot)
     }
 
@@ -391,6 +398,29 @@ fun FclGlucoLinkNavHost() {
         }
 
         // 08/08/2026 (editor, RONDE 56) — zie DexcomG6NewSensorScreen.kt's kdoc.
+        // RONDE 263 (TEST) — zie Libre3StatusScreen.kt's kdoc, zelfde patroon als
+        // ROUTE_ACCUCHEK_STATUS/ROUTE_CARESENS_STATUS hierboven: alleen Back/Disconnect.
+        composable(ROUTE_LIBRE3_STATUS) { backStackEntry ->
+            val slot = slotArg(backStackEntry)
+            Libre3StatusScreen(
+                slot = slot,
+                onBack = { navController.popBackStack() },
+                onDisconnect = {
+                    stopBleConnectionService(context)
+                    ConnectionStatusBridge.update(slot, ConnectionState.Disconnected)
+                    scope.launch { settings.clearDeviceAddress(slot) }
+                    // RONDE 273 (bugfix, live-melding: "als ik een sensor wil wissen dan blijft
+                    // hij proberen te connecten, wissen lukt niet") — zie Libre3State.kt's kdoc
+                    // bij clear(): zonder dit bleef het opgeslagen sensorbestand bestaan, dus
+                    // JugglucoDriver.connect() bleef de oude, afgevallen sensor voor altijd
+                    // proberen, zelfs na "Disconnect".
+                    // RONDE 275 — Libre3State is sinds deze ronde per slot (zie Libre3State.kt's
+                    // klasse-kdoc), dus hier expliciet DEZE slot wissen, niet de andere.
+                    Libre3StateStore.clear(context, slot)
+                }
+            )
+        }
+
         composable(ROUTE_DEXCOM_G6_NEW_SENSOR) { backStackEntry ->
             val slot = slotArg(backStackEntry)
             DexcomG6NewSensorScreen(

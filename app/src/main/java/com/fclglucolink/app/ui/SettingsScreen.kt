@@ -1,6 +1,7 @@
 package com.fclglucolink.app.ui
 
 import android.content.Intent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -59,9 +63,12 @@ import com.fclglucolink.app.logging.DiagnosticFileLogger
 import com.fclglucolink.app.logging.LogUploader
 import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
+import com.fclglucolink.app.sensor.libre3.Libre3State
+import com.fclglucolink.app.sensor.libre3.Libre3StateStore
 import com.fclglucolink.app.smoothing.Libre3Filter
 import com.fclglucolink.app.smoothing.SmoothingStrength
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -92,6 +99,43 @@ import kotlinx.coroutines.launch
  * @OptIn(ExperimentalMaterial3Api::class) — zie kdoc bij PairingScreen.kt,
  * puur vanwege TopAppBar.
  */
+/**
+ * 29/11/2026 (editor, RONDE 271, op verzoek: "gezien het aantal kaarten wat nu bij de
+ * instellingen staat is het goed dat een aantal niet vaak gebruikte kaarten standaard ingeklapt
+ * zijn, dat zijn waarschijnlijk de meeste kaarten") — vervangt elke kaart se vaste
+ * `Text(titleMedium)`-kopregel door deze klikbare rij (titel + in-/uitklap-pijltje). Elke kaart
+ * hieronder bewaart zijn eigen `expanded`-status (standaard dicht, zie elke `Card(...)`-blok) en
+ * wrapt zijn bestaande inhoud in `if (expanded) { ... }` — geen enkele kaart se interne logica is
+ * veranderd, alleen zichtbaar/onzichtbaar gemaakt.
+ */
+@Composable
+// RONDE 274 — niet langer `private`: PresoakReminderCard.kt (andere bestand, zelfde package)
+// gebruikt dit nu ook voor zijn hernoemde "Sensor-eind-agendaherinnering"-kaart.
+fun CollapsibleCardHeader(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    // RONDE 271 — sommige kaarten (bv. "FSL3 filter (TEST)") toonden hun hoofdschakelaar al
+    // direct naast de titel, zodat de belangrijkste status ook zichtbaar blijft terwijl de kaart
+    // dichtgeklapt is. `trailing` behoudt dat; de meeste kaarten geven 'm gewoon niet mee.
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        trailing?.invoke()
+        Icon(
+            if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            contentDescription = if (expanded) tr("Collapse", "Inklappen") else tr("Expand", "Uitklappen")
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: () -> Unit) {
@@ -141,11 +185,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
     // instabiel worden) — zie smoothing/KalmanSmoother.kt's klasse-kdoc
     // (RONDE-125-paragraaf) en BleConnectionService.kt's
     // computeBreakOutDecayFactor() voor het volledige mechanisme.
-    // RONDE 260 (TEST) — see smoothing/Libre3Filter.kt and the "FSL3 filter (TEST)" card below.
-    val libre3FilterEnabled by settings.libre3FilterEnabled.collectAsState(initial = true)
-    val libre3FilterAlpha by settings.libre3FilterAlpha.collectAsState(initial = Libre3Filter.DEFAULT_ALPHA)
-    val libre3FilterLead by settings.libre3FilterLeadMinutes.collectAsState(initial = Libre3Filter.DEFAULT_LEAD_MINUTES)
-    val libre3FilterMaxLead by settings.libre3FilterMaxLeadMgdl.collectAsState(initial = Libre3Filter.DEFAULT_MAX_LEAD_MGDL)
+    // RONDE 274 — libre3FilterEnabled/Alpha/Lead/MaxLead zijn verhuisd naar Libre3SettingsCard.kt
+    // (zie die kdoc: de voorheen losse "FSL3 filter"-kaart is daarin samengevoegd), dus hier niet
+    // meer nodig.
     val breakOutFilterEnabled by settings.breakOutFilterEnabled.collectAsState(initial = false)
     val breakOutFilterDurationHours by settings.breakOutFilterDurationHours.collectAsState(initial = 48.0)
     // 18/08/2026 (editor, RONDE 113, op verzoek om gefilterde data op het
@@ -191,7 +233,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Connection", "Verbinding"), style = MaterialTheme.typography.titleMedium)
+                    var expandedConnection by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Connection", "Verbinding"), expandedConnection, onToggle = { expandedConnection = !expandedConnection })
+                    if (expandedConnection) {
                     // 10/08/2026 (editor, RONDE 79 — 2-sensoren-architectuur,
                     // op verzoek dat beide slots naar AAPS moeten kunnen
                     // zenden, met maximaal 1 actief tegelijk maar ook beide
@@ -289,6 +333,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         )
                     }
+                    }
                 }
             }
 
@@ -303,7 +348,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("WatchDrip+ (Mi Band / Amazfit)", "WatchDrip+ (Mi Band / Amazfit)"), style = MaterialTheme.typography.titleMedium)
+                    var expandedWatchDrip by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("WatchDrip+ (Mi Band / Amazfit)", "WatchDrip+ (Mi Band / Amazfit)"), expandedWatchDrip, onToggle = { expandedWatchDrip = !expandedWatchDrip })
+                    if (expandedWatchDrip) {
                     Text(
                         tr(
                             "Send glucose values to the WatchDrip+ app, which shows them on " +
@@ -328,6 +375,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         )
                     }
+                    }
                 }
             }
 
@@ -341,7 +389,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Dexcom G7: autoConnect with screen off", "Dexcom G7: autoConnect bij scherm uit"), style = MaterialTheme.typography.titleMedium)
+                    var expandedG7AutoConnect by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Dexcom G7: autoConnect with screen off", "Dexcom G7: autoConnect bij scherm uit"), expandedG7AutoConnect, onToggle = { expandedG7AutoConnect = !expandedG7AutoConnect })
+                    if (expandedG7AutoConnect) {
                     Text(
                         tr(
                             "For phones that lose the G7 with the screen off (e.g. Xiaomi). When the " +
@@ -364,6 +414,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         )
                     }
+                    }
                 }
             }
 
@@ -380,7 +431,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Display", "Weergave"), style = MaterialTheme.typography.titleMedium)
+                    var expandedDisplay by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Display", "Weergave"), expandedDisplay, onToggle = { expandedDisplay = !expandedDisplay })
+                    if (expandedDisplay) {
                     Text(
                         tr(
                             "Which unit BG values are shown in — charts, the status " +
@@ -407,6 +460,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                         ) { Text("mg/dL") }
                     }
+                    }
                 }
             }
 
@@ -426,7 +480,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Language", "Taal"), style = MaterialTheme.typography.titleMedium)
+                    var expandedLanguage by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Language", "Taal"), expandedLanguage, onToggle = { expandedLanguage = !expandedLanguage })
+                    if (expandedLanguage) {
                     Text(
                         tr(
                             "Which language the app's text is shown in. Technical " +
@@ -450,6 +506,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             onClick = { scope.launch { settings.setAppLanguage(AppLanguage.DUTCH) } },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                         ) { Text("Nederlands") }
+                    }
                     }
                 }
             }
@@ -475,7 +532,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Alarms", "Alarmen"), style = MaterialTheme.typography.titleMedium)
+                    var expandedAlarms by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Alarms", "Alarmen"), expandedAlarms, onToggle = { expandedAlarms = !expandedAlarms })
+                    if (expandedAlarms) {
                     Text(
                         tr(
                             "Low/high glucose alerts, a predictive early warning, and " +
@@ -493,6 +552,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = onOpenAlarms) { Text(tr("Configure alarms", "Alarmen instellen")) }
+                    }
                     }
                 }
             }
@@ -518,7 +578,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Support", "Ondersteuning"), style = MaterialTheme.typography.titleMedium)
+                    var expandedSupport by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Support", "Ondersteuning"), expandedSupport, onToggle = { expandedSupport = !expandedSupport })
+                    if (expandedSupport) {
                     Text(
                         tr(
                             "Connection/scan diagnostics are always written to a " +
@@ -573,6 +635,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                         TextButton(onClick = { showExportCsvDialog = true }) { Text(tr("CSV export", "CSV-uitvoer")) }
                         TextButton(onClick = { showSendLogDialog = true }) { Text(tr("Send log files", "Logbestanden verzenden")) }
                     }
+                    }
                 }
             }
 
@@ -597,7 +660,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Calibration", "Kalibratie"), style = MaterialTheme.typography.titleMedium)
+                    var expandedCalibration by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Calibration", "Kalibratie"), expandedCalibration, onToggle = { expandedCalibration = !expandedCalibration })
+                    if (expandedCalibration) {
                     Text(
                         tr(
                             "Adjust sensor readings using your own fingerstick " +
@@ -654,6 +719,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         )
                     }
+                    }
                 }
             }
 
@@ -673,7 +739,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Smoothing", "Filtering"), style = MaterialTheme.typography.titleMedium)
+                    var expandedSmoothing by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(tr("Smoothing", "Filtering"), expandedSmoothing, onToggle = { expandedSmoothing = !expandedSmoothing })
+                    if (expandedSmoothing) {
                     Text(
                         tr(
                             "Smooths out sensor noise and single-reading spikes " +
@@ -998,170 +1066,12 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         )
                     }
-                }
-            }
-
-            // RONDE 260 (TEST) — own card for the filter of the 1-minute Libre 3 readings (sensor
-            // "Juggluco (Libre 3, 1-min)"). It has its own switch and does not depend on the general
-            // smoothing switch above. Other sensors are not touched.
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            tr("FSL3 filter (TEST)", "FSL3-filter (TEST)"),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Switch(
-                            checked = libre3FilterEnabled,
-                            onCheckedChange = { enabled -> scope.launch { settings.setLibre3FilterEnabled(enabled) } }
-                        )
-                    }
-                    Text(
-                        tr(
-                            "TEST FEATURE. Filter for the 1-minute readings of a Libre 3 (sensor " +
-                                "\"Juggluco (Libre 3, 1-min)\"). It smooths the readings and moves " +
-                                "the value a little forward along the trend, so a rise or fall shows " +
-                                "up sooner. In the chart, an open circle is the raw reading and the " +
-                                "line is the filtered value. The raw readings are always saved, so " +
-                                "other filters can be tried later. These readings are not sent to AAPS.",
-                            "TESTFUNCTIE. Filter voor de 1-minuut metingen van een Libre 3 (sensor " +
-                                "\"Juggluco (Libre 3, 1-min)\"). Het maakt de metingen gladder en " +
-                                "schuift de waarde een stukje vooruit langs de trend, zodat een " +
-                                "stijging of daling eerder zichtbaar is. In de grafiek is een open " +
-                                "cirkel de ruwe meting en de lijn de gefilterde waarde. De ruwe " +
-                                "metingen worden altijd bewaard, zodat later andere filters " +
-                                "geprobeerd kunnen worden. Deze metingen gaan niet naar AAPS."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    val libre3Alpha = if (libre3FilterEnabled) 1.0f else 0.38f
-
-                    HorizontalDivider()
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            tr("Smoothing (weight of a new reading per minute)", "Gladstrijken (gewicht nieuwe meting per minuut)"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3Alpha)
-                        )
-                        Text(
-                            "%.2f".format(libre3FilterAlpha),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3Alpha)
-                        )
-                    }
-                    Text(
-                        tr(
-                            "Low = calmer but slower. High = follows the sensor closely. Default 0.15. " +
-                                "About 0.10 is as calm as the Dexcom G6.",
-                            "Laag = rustiger maar trager. Hoog = volgt de sensor dicht. Standaard 0,15. " +
-                                "Rond 0,10 is even rustig als de Dexcom G6."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = libre3Alpha)
-                    )
-                    Slider(
-                        value = libre3FilterAlpha.toFloat().coerceIn(0.05f, 1.0f),
-                        onValueChange = { v ->
-                            scope.launch { settings.setLibre3FilterAlpha((v * 20f).roundToInt() / 20.0) }
-                        },
-                        valueRange = 0.05f..1.0f,
-                        steps = 18,
-                        enabled = libre3FilterEnabled
-                    )
-
-                    HorizontalDivider()
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            tr("Lead (minutes forward)", "Vooruitschuiven (minuten)"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3Alpha)
-                        )
-                        Text(
-                            "%.1f min".format(libre3FilterLead),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3Alpha)
-                        )
-                    }
-                    Text(
-                        tr(
-                            "0 = no lead. A higher lead shows a rise sooner, but overshoots more near a peak. " +
-                                "Default 0 (a lead makes the value less calm).",
-                            "0 = niet vooruitschuiven. Hoger toont een stijging eerder, maar schiet bij een piek " +
-                                "meer door. Standaard 0 (vooruitschuiven maakt de waarde onrustiger)."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = libre3Alpha)
-                    )
-                    Slider(
-                        value = libre3FilterLead.toFloat().coerceIn(0f, 4f),
-                        onValueChange = { v ->
-                            scope.launch { settings.setLibre3FilterLeadMinutes((v * 2f).roundToInt() / 2.0) }
-                        },
-                        valueRange = 0f..4f,
-                        steps = 7,
-                        enabled = libre3FilterEnabled
-                    )
-
-                    HorizontalDivider()
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            tr("Largest lead", "Grootste voorsprong"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3Alpha)
-                        )
-                        Text(
-                            libre3FilterMaxLead.formatForDisplayWithUnit(displayUnit),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3Alpha)
-                        )
-                    }
-                    Text(
-                        tr(
-                            "The value is never moved forward by more than this. Default 15 mg/dL (0.8 mmol/L).",
-                            "De waarde schuift nooit verder vooruit dan dit. Standaard 15 mg/dL (0,8 mmol/L)."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = libre3Alpha)
-                    )
-                    Slider(
-                        value = libre3FilterMaxLead.toFloat().coerceIn(0f, 30f),
-                        onValueChange = { v ->
-                            scope.launch { settings.setLibre3FilterMaxLeadMgdl(v.roundToInt().toDouble()) }
-                        },
-                        valueRange = 0f..30f,
-                        steps = 29,
-                        enabled = libre3FilterEnabled
-                    )
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    settings.setLibre3FilterAlpha(Libre3Filter.DEFAULT_ALPHA)
-                                    settings.setLibre3FilterLeadMinutes(Libre3Filter.DEFAULT_LEAD_MINUTES)
-                                    settings.setLibre3FilterMaxLeadMgdl(Libre3Filter.DEFAULT_MAX_LEAD_MGDL)
-                                }
-                            },
-                            enabled = libre3FilterEnabled
-                        ) { Text(tr("Reset to defaults", "Standaardwaarden")) }
                     }
                 }
             }
+
+            // RONDE 274 — de voorheen losse "FSL3 filter"-kaart is samengevoegd met
+            // Libre3SettingsCard.kt (zie die kdoc); hier dus niet meer apart getoond.
 
             // 29/08/2026 (editor, RONDE 160, op verzoek voor een voorspelling
             // van waar de Bg het komende uur naartoe kan gaan, met een
@@ -1180,7 +1090,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Bg prediction", "Bg-voorspelling"), style = MaterialTheme.typography.titleMedium)
+                    var expandedBgPrediction by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(
+                        tr("Bg prediction", "Bg-voorspelling"),
+                        expandedBgPrediction,
+                        onToggle = { expandedBgPrediction = !expandedBgPrediction }
+                    )
+                    if (expandedBgPrediction) {
                     Text(
                         tr(
                             "Shows a 1-hour forecast on the glucose graph: a vertical line at " +
@@ -1214,6 +1130,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         )
                     }
+                    }
                 }
             }
 
@@ -1240,7 +1157,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(tr("Expert mode", "Expertmodus"), style = MaterialTheme.typography.titleMedium)
+                    var expandedSensorVisibility by remember { mutableStateOf(false) }
+                    CollapsibleCardHeader(
+                        tr("Expert mode", "Expertmodus"),
+                        expandedSensorVisibility,
+                        onToggle = { expandedSensorVisibility = !expandedSensorVisibility }
+                    )
+                    if (expandedSensorVisibility) {
                     Text(
                         tr(
                             "Choose which sensor types show up in the sensor picker for " +
@@ -1279,8 +1202,91 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                             }
                         }
                     }
+                    }
                 }
             }
+
+            // ============================================================
+            // RONDE 271 (op verzoek: "zowel de libre data en de presoak kaart moeten natuurlijk
+            // bij de algemene instellingen komen. De presoak melding moet echter alleen vervroegd
+            // (volgens de schuif op de kaart) bij de libre en de caresens komen") — losgetrokken
+            // van Libre3StatusScreen.kt/CareSensAirStatusScreen.kt. LibreView-koppeling is app-
+            // breed (één account), dus altijd zichtbaar.
+            //
+            // RONDE 277 (op verzoek: "ik wil gewoon 1 kaart die voor alle sloten en alle sensoren
+            // geldt") — was tot deze ronde tot 8 losse kaarten (één per slot per sensortype, zie
+            // historie hieronder), nu ÉÉN kaart (PresoakReminderCard.kt) die de situatie van beide
+            // sloten als een lijst [SensorEndOfWearEntry] krijgt — gebouwd hier, want hier is al
+            // bekend welke sensor per slot gekozen is en (voor Libre3/CareSens Air) zijn eind-tijd.
+            // ============================================================
+            Libre3SettingsCard(settings = settings)
+
+            val selectedSensorA by settings.selectedSensor(SensorSlot.A).collectAsState(initial = null)
+            val selectedSensorB by settings.selectedSensor(SensorSlot.B).collectAsState(initial = null)
+
+            // RONDE 275 — Libre3State is sinds deze ronde per slot (zie Libre3State.kt's
+            // klasse-kdoc: twee losse Libre3-sensoren, één per slot, overschreven elkaar anders
+            // stilletjes). Dus hier ook per slot gepold, niet meer één keer gedeeld.
+            var libreStateA by remember { mutableStateOf<Libre3State?>(null) }
+            var libreStateB by remember { mutableStateOf<Libre3State?>(null) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    libreStateA = runCatching { Libre3StateStore.load(context, SensorSlot.A) }.getOrNull()
+                    libreStateB = runCatching { Libre3StateStore.load(context, SensorSlot.B) }.getOrNull()
+                    delay(3_000L)
+                }
+            }
+            // RONDE 274 (op verzoek: "ik wil dat hij in de agenda het serienummer van de sensor
+            // plaatst zodat ik dat altijd beschikbaar heb") — net als bij SensorEndOfWearScheduler
+            // (zie performActivation() in Libre3StatusScreen.kt), gewoon in het label.
+            fun libre3Label(state: Libre3State?) = "FreeStyle Libre 3" + (state?.serial?.let { " (SN $it)" } ?: "")
+
+            // CareSens Air heeft wél een echt per-slot opgeslagen starttijd, plus een vaste,
+            // bekende draagtijd (15 dagen) — zie CareSensAirStatusScreen.kt's eigen berekening.
+            val careSensStartA by settings.careSensAirSensorStartedAtMs(SensorSlot.A).collectAsState(initial = null)
+            val careSensStartB by settings.careSensAirSensorStartedAtMs(SensorSlot.B).collectAsState(initial = null)
+            val fifteenDaysMs = 15L * 24 * 60 * 60 * 1000
+
+            // RONDE 274 (op verzoek: "hij moet alleen de eind melding plaatsen bij alle sensoren
+            // (muv de anubis g6) als die aan staat") — een Anubis-transmitter kent GEEN echt, door
+            // de hardware gerapporteerd einde (alleen de gebruiker's eigen gok, zie
+            // DexcomG6TransmitterType's kdoc), dus die krijgt hier helemaal geen entry — net als
+            // DexcomG6Driver.kt, dat de scheduler voor Anubis sowieso nooit zelf aanroept.
+            val typicalSensorDaysA by settings.dexcomG6TypicalSensorDays(SensorSlot.A).collectAsState(initial = null)
+            val typicalSensorDaysB by settings.dexcomG6TypicalSensorDays(SensorSlot.B).collectAsState(initial = null)
+            val isAnubisA = com.fclglucolink.app.sensor.dexcomg6.DexcomG6TransmitterType
+                .fromTypicalSensorDays(typicalSensorDaysA) == com.fclglucolink.app.sensor.dexcomg6.DexcomG6TransmitterType.ANUBIS
+            val isAnubisB = com.fclglucolink.app.sensor.dexcomg6.DexcomG6TransmitterType
+                .fromTypicalSensorDays(typicalSensorDaysB) == com.fclglucolink.app.sensor.dexcomg6.DexcomG6TransmitterType.ANUBIS
+
+            // `sensorEndMs` is voor Dexcom G6 (niet-Anubis)/G7/Accu-Chek SmartGuide bewust null:
+            // het ECHTE einde is alleen bekend bij de driver zelf op het moment van sessie-start
+            // (transmitter-/sensor-gerapporteerde waarden die niet los in AppSettings staan) — zie
+            // PresoakReminderCard.kt's klasse-kdoc voor de gevolgen daarvan (de hoofdschakelaar
+            // werkt nog steeds, alleen plant een druk-tijdens-het-lopen niet meteen, pas bij de
+            // volgende sensorwissel).
+            fun entryFor(slot: SensorSlot, sensorType: SensorType?): SensorEndOfWearEntry? = when (sensorType) {
+                SensorType.JUGGLUCO_LIBRE3 -> {
+                    val state = if (slot == SensorSlot.A) libreStateA else libreStateB
+                    SensorEndOfWearEntry(slot, "${libre3Label(state)} (${slot.displayLabel})", state?.officialEndMs, supportsPresoak = true)
+                }
+                SensorType.CARESENS_AIR -> {
+                    val start = if (slot == SensorSlot.A) careSensStartA else careSensStartB
+                    SensorEndOfWearEntry(slot, "CareSens Air (${slot.displayLabel})", start?.let { it + fifteenDaysMs }, supportsPresoak = true)
+                }
+                SensorType.DEXCOM_G6 -> {
+                    val isAnubis = if (slot == SensorSlot.A) isAnubisA else isAnubisB
+                    if (isAnubis) null else SensorEndOfWearEntry(slot, "Dexcom G6 (${slot.displayLabel})", sensorEndMs = null, supportsPresoak = false)
+                }
+                SensorType.DEXCOM_G7 -> SensorEndOfWearEntry(slot, "Dexcom G7 (${slot.displayLabel})", sensorEndMs = null, supportsPresoak = false)
+                SensorType.ACCUCHEK_SMARTGUIDE -> SensorEndOfWearEntry(slot, "Accu-Chek SmartGuide (${slot.displayLabel})", sensorEndMs = null, supportsPresoak = false)
+                else -> null
+            }
+            val endOfWearEntries = listOfNotNull(
+                entryFor(SensorSlot.A, selectedSensorA),
+                entryFor(SensorSlot.B, selectedSensorB)
+            )
+            PresoakReminderCard(settings, endOfWearEntries)
         }
     }
 }
@@ -1341,6 +1347,45 @@ private fun SendLogFilesDialog(onDismiss: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
+                    // RONDE 263 (op verzoek) — knop bovenaan, niet onderaan onder de hele lijst: de
+                    // meest recente bestanden staan boven aan de lijst, dus dat is ook waar je meestal
+                    // aanvinkt — dan hoef je niet meer helemaal naar beneden te scrollen om te
+                    // uploaden. Blijft weg zolang er niets is aangevinkt (geen knop die toch niets
+                    // doet).
+                    if (selected.any { it.value } || isUploading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isUploading) {
+                                CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp))
+                            }
+                            TextButton(
+                                enabled = !isUploading && selected.any { it.value },
+                                onClick = {
+                                    val toUpload = logFiles.filter { selected[it.name] == true }
+                                    isUploading = true
+                                    scope.launch {
+                                        for (file in toUpload) {
+                                            statusByFile[file.name] = trNow("Uploading…", "Uploaden…")
+                                            when (val result = LogUploader.upload(context, file)) {
+                                                is LogUploader.UploadResult.Success ->
+                                                    statusByFile[file.name] = trNow("Sent as ${result.fileName}", "Verzonden als ${result.fileName}")
+                                                is LogUploader.UploadResult.Error ->
+                                                    statusByFile[file.name] = trNow("Failed: ${result.message}", "Mislukt: ${result.message}")
+                                                LogUploader.UploadResult.NotConfigured ->
+                                                    statusByFile[file.name] = trNow("Sending logs isn't set up yet.", "Logbestanden verzenden is nog niet ingesteld.")
+                                            }
+                                        }
+                                        isUploading = false
+                                    }
+                                }
+                            ) {
+                                Text(trNow("Upload selected", "Geselecteerde uploaden"))
+                            }
+                        }
+                    }
                     logFiles.forEach { file ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1360,38 +1405,6 @@ private fun SendLogFilesDialog(onDismiss: () -> Unit) {
                                     color = MaterialTheme.colorScheme.secondary
                                 )
                             }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isUploading) {
-                            CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp))
-                        }
-                        TextButton(
-                            enabled = !isUploading && selected.any { it.value },
-                            onClick = {
-                                val toUpload = logFiles.filter { selected[it.name] == true }
-                                isUploading = true
-                                scope.launch {
-                                    for (file in toUpload) {
-                                        statusByFile[file.name] = trNow("Uploading…", "Uploaden…")
-                                        when (val result = LogUploader.upload(context, file)) {
-                                            is LogUploader.UploadResult.Success ->
-                                                statusByFile[file.name] = trNow("Sent as ${result.fileName}", "Verzonden als ${result.fileName}")
-                                            is LogUploader.UploadResult.Error ->
-                                                statusByFile[file.name] = trNow("Failed: ${result.message}", "Mislukt: ${result.message}")
-                                            LogUploader.UploadResult.NotConfigured ->
-                                                statusByFile[file.name] = trNow("Sending logs isn't set up yet.", "Logbestanden verzenden is nog niet ingesteld.")
-                                        }
-                                    }
-                                    isUploading = false
-                                }
-                            }
-                        ) {
-                            Text(trNow("Upload selected", "Geselecteerde uploaden"))
                         }
                     }
                 }

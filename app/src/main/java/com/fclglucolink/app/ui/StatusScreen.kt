@@ -314,6 +314,23 @@ fun SlotStatusContent(
         selectedSensor?.let { store.recentReadings(hours = 48, slot = slot) } ?: flowOf(emptyList())
     }
     val recent by recentFlow.collectAsState(initial = emptyList())
+    // RONDE 264 (op verzoek) — de grote ring toont voor Libre3 voortaan de 5-minuten-
+    // momentopname (zie BleConnectionService.kt's aapsForwardLoopForLibre3()/
+    // GlucoseReading.isFiveMinuteSample), niet de kale 1-minuut-meting — zo is de ring/delta/
+    // "Xm ago" exact wat AAPS zou zien, ONGEACHT of deze slot daadwerkelijk zendt. Geen nieuwe
+    // query nodig: [recent] (al geladen voor de grafiek) bevat deze vlag al. Vóór de eerste
+    // tik van die lus bestaat er nog geen momentopname — dan gewoon terugvallen op [latest]
+    // (de 1-minuut-waarde) zodat de ring niet leeg blijft. Voor elke andere sensor ongewijzigd.
+    val ringLatest = if (selectedSensor == SensorType.JUGGLUCO_LIBRE3) {
+        recent.lastOrNull { it.isFiveMinuteSample } ?: latest
+    } else {
+        latest
+    }
+    val ringPreviousMgdl = if (selectedSensor == SensorType.JUGGLUCO_LIBRE3) {
+        recent.filter { it.isFiveMinuteSample }.dropLast(1).lastOrNull()?.glucoseMgdl
+    } else {
+        recent.dropLast(1).lastOrNull()?.glucoseMgdl
+    }
     // 10/08/2026 (editor, RONDE 84, BUGFIX na live-melding met screenshots —
     // het activeren van een nieuwe Dexcom G6-sensor plaatste de
     // wisselmarker-lijn ook op de CareSens Air-tab's grafiek, die toen al
@@ -351,11 +368,15 @@ fun SlotStatusContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
             ) {
                 BgRingDisplay(
-                    latest = latest,
-                    previousMgdl = recent.dropLast(1).lastOrNull()?.glucoseMgdl,
+                    latest = ringLatest,
+                    previousMgdl = ringPreviousMgdl,
                     nowMs = nowTickMs,
-                    unit = displayUnit
+                    unit = displayUnit,
+                    forceMinuteAgeFormat = selectedSensor == SensorType.JUGGLUCO_LIBRE3
                 )
+                if (selectedSensor == SensorType.JUGGLUCO_LIBRE3) {
+                    OneMinuteLibre3Indicator(latest = latest, nowMs = nowTickMs, unit = displayUnit)
+                }
                 if (selectedSensor == null) {
                     Button(onClick = onSwitchSensorType) { Text("Connect sensor") }
                 }
@@ -387,12 +408,27 @@ fun SlotStatusContent(
             verticalAlignment = Alignment.Top
         ) {
             BgRingDisplay(
-                latest = latest,
-                previousMgdl = recent.dropLast(1).lastOrNull()?.glucoseMgdl,
+                latest = ringLatest,
+                previousMgdl = ringPreviousMgdl,
                 nowMs = nowTickMs,
-                unit = displayUnit
+                unit = displayUnit,
+                forceMinuteAgeFormat = selectedSensor == SensorType.JUGGLUCO_LIBRE3
             )
-            Spacer(modifier = Modifier.weight(1f))
+            // RONDE 264 (op verzoek) — de ring hierboven toont voor Libre3 nu de 5-minuten-
+            // momentopname; deze compacte tekst op de plek die eerder gewoon leeg was, toont
+            // ernaast de kale 1-minuut-waarde (met eigen seconden-timer) — zo blijven beide
+            // cadansen in één oogopslag vergelijkbaar, zonder te hoeven scrollen naar de
+            // Raw/Calibrated/Filtered-regel verderop. Alleen zichtbaar voor Libre3.
+            if (selectedSensor == SensorType.JUGGLUCO_LIBRE3) {
+                OneMinuteLibre3Indicator(
+                    latest = latest,
+                    nowMs = nowTickMs,
+                    unit = displayUnit,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
             // 06/08/2026 (editor, RONDE 50) — width(IntrinsicSize.Max) op de
             // Column + fillMaxWidth() op elke knop: de Column krijgt zo de
             // breedte van zijn BREEDSTE kind, elke knop rekt vervolgens uit
@@ -601,6 +637,10 @@ private fun BgRingDisplay(
     nowMs: Long,
     // 13/08/2026 (editor, RONDE 104) — zie ui/Units.kt's [GlucoseUnit]-kdoc.
     unit: GlucoseUnit = GlucoseUnit.MMOL,
+    // RONDE 264 — zie minutesAgoText()'s kdoc: `true` zodra [latest] zelf al een 5-minuten-
+    // momentopname is (SlotStatusContent geeft dan de Libre3-5-minuten-waarde door i.p.v. de
+    // kale 1-minuut-meting), zodat de "Xm/Xs ago"-regel hier niet alsnog in seconden telt.
+    forceMinuteAgeFormat: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (latest == null) {
@@ -681,7 +721,7 @@ private fun BgRingDisplay(
                     color = ringColor
                 )
                 Text(
-                    minutesAgoText(latest.timestampMs, nowMs),
+                    minutesAgoText(latest.timestampMs, nowMs, latest.sensorType, forceMinuteAgeFormat),
                     style = MaterialTheme.typography.bodySmall,
                     color = neutralTextColor
                 )
@@ -727,6 +767,46 @@ private fun BgRingDisplay(
                 modifier = Modifier.matchParentSize()
             )
         }
+    }
+}
+
+/**
+ * RONDE 264 (op verzoek, na feedback dat de grote ring de 5-minuten-momentopname moest gaan
+ * tonen i.p.v. de kale 1-minuut-meting) — compacte tegenhanger naast de ring: toont diezelfde
+ * Libre3-meting, maar dan de kale, elke minuut verse waarde met eigen seconden-timer (zie
+ * [minutesAgoText]'s kdoc — bewust GEEN `forceMinuteFormat` hier, dit IS de 1-minuut-waarde).
+ * Alleen aangeroepen vanuit SlotStatusContent zodra `selectedSensor == SensorType.
+ * JUGGLUCO_LIBRE3`; voor elke andere sensor bestaat dit onderscheid niet (die heeft toch al
+ * maar één cadans) en blijft de oude lege ruimte naast de ring gewoon een Spacer.
+ */
+@Composable
+private fun OneMinuteLibre3Indicator(
+    latest: GlucoseReading?,
+    nowMs: Long,
+    unit: GlucoseUnit,
+    modifier: Modifier = Modifier
+) {
+    if (latest == null) return
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(0.dp)
+    ) {
+        Text(
+            "1-min (test)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
+        Text(
+            latest.glucoseMgdl.formatForDisplay(unit),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            minutesAgoText(latest.timestampMs, nowMs, latest.sensorType),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -995,6 +1075,30 @@ private fun CompactSensorSummary(
             val sessionStartAtMs by settings.accuChekSessionStartAtMs(slot).collectAsState(initial = null)
             val text = accuChekStatusText(connectionState, lastConnectedAtMs)
             text to sessionStartAtMs
+        }
+        // RONDE 274 (op melding: "de opwarm-melding komt op de statuspagina, nog niet op het
+        // hoofdscherm") — JUGGLUCO_LIBRE3 viel tot nu toe net als de andere sensortypes vóór hun
+        // eigen Ronde 183/202-fix (zie die kdoc's hierboven) stilzwijgend terug op de generieke
+        // `else`-tak: gewoon "Connected", geen opwarm-aftelling. libre3WarmupStatusOverride() (zie
+        // Libre3StatusScreen.kt's kdoc) is dezelfde pure berekening als het volle statusscherm
+        // gebruikt, dus beide plekken zeggen nu hetzelfde.
+        SensorType.JUGGLUCO_LIBRE3 -> {
+            var libreStateForSummary by remember { mutableStateOf<com.fclglucolink.app.sensor.libre3.Libre3State?>(null) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    libreStateForSummary = runCatching {
+                        com.fclglucolink.app.sensor.libre3.Libre3StateStore.load(context, slot)
+                    }.getOrNull()
+                    delay(3_000L)
+                }
+            }
+            val remainingMin = libre3WarmupStatusOverride(connectionState, libreStateForSummary, nowMs)
+            val text = if (remainingMin != null) {
+                "Warming up ($remainingMin min remaining)"
+            } else {
+                connectionStatusText(connectionState)
+            }
+            text to libreStateForSummary?.sensorStartMs
         }
         else -> connectionStatusText(connectionState) to null
     }
@@ -1495,7 +1599,26 @@ private fun TrendChevronCanvas(
 /** 30/07/2026 (editor, na feedback: AAPS-stijl) — was "Just now"/"1 minute
  *  ago"/"$n minutes ago"; nu altijd het compacte "Xm ago"-formaat dat AAPS
  *  ook gebruikt. */
-private fun minutesAgoText(timestampMs: Long, nowMs: Long): String {
+private fun minutesAgoText(
+    timestampMs: Long,
+    nowMs: Long,
+    sensorType: SensorType,
+    // RONDE 264 (op verzoek — de grote ring toont nu de Libre3-5-minuten-momentopname i.p.v.
+    // de 1-minuut-waarde, zie BgRingDisplay's nieuwe `forceMinuteAgeFormat`-parameter) — met
+    // de oude, kale sensorType-check zou DIE waarde hier óók in seconden getoond worden (tot
+    // 5+ minuten oud), precies het "ruis"-probleem dat deze functie voor andere sensoren juist
+    // vermeed. `forceMinuteFormat = true` dwingt het gewone "Xm ago"-formaat af, ongeacht
+    // sensorType — de aanroeper beslist dus per waarde (1-minuut vs. 5-minuten) welk formaat
+    // past, niet deze functie op basis van sensortype alleen.
+    forceMinuteFormat: Boolean = false
+): String {
+    // RONDE 263 — a 1-minute sensor (Libre 3 test) always shows "0m ago" in this format, which says
+    // nothing. Show seconds for that sensor type instead; every other sensor keeps the AAPS-style
+    // "Xm ago" (its own reading interval is 5 minutes, so seconds would be noise there).
+    if (sensorType == SensorType.JUGGLUCO_LIBRE3 && !forceMinuteFormat) {
+        val secondsAgo = TimeUnit.MILLISECONDS.toSeconds(nowMs - timestampMs).coerceAtLeast(0)
+        return "${secondsAgo}s ago"
+    }
     val minutesAgo = TimeUnit.MILLISECONDS.toMinutes(nowMs - timestampMs).coerceAtLeast(0)
     return "${minutesAgo}m ago"
 }

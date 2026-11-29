@@ -157,6 +157,50 @@ class AppSettings(private val context: Context) {
         val LIBRE3_FILTER_LEAD_MINUTES = doublePreferencesKey("libre3_filter_lead_minutes")
         val LIBRE3_FILTER_MAX_LEAD_MGDL = doublePreferencesKey("libre3_filter_max_lead_mgdl")
 
+        // RONDE 269 (Task A fase 2/4) — LibreView-koppeling, zie de "FreeStyle Libre 3"-kaart in
+        // Libre3StatusScreen.kt. App-breed (één LibreView-account), niet per slot — vandaar geen
+        // slotString/slotLong hier, anders dan de meeste per-sensor settings in dit bestand.
+        val LIBRE3_LIBREVIEW_ENABLED = booleanPreferencesKey("libre3_libreview_enabled")
+        val LIBRE3_LIBREVIEW_EMAIL = stringPreferencesKey("libre3_libreview_email")
+        // Nooit loggen (zelfde regel als de Dexcom G6-transmitter-ID) — alleen de lengte, niet de
+        // waarde zelf, mag ooit in een diagnoselog terechtkomen.
+        val LIBRE3_LIBREVIEW_PASSWORD = stringPreferencesKey("libre3_libreview_password")
+        val LIBRE3_LIBREVIEW_ACCOUNT_ID = longPreferencesKey("libre3_libreview_account_id")
+        val LIBRE3_FAKE_ACCOUNT_ID = longPreferencesKey("libre3_fake_account_id")
+        // RONDE 270 (op verzoek: "die presoak kaart wil ik bij iedere sensor kunnen gebruiken die
+        // een presoak mogelijk heeft, dus fsl en caresens") — was Libre3-only en app-breed
+        // (LIBRE3_PRESOAK_*); nu generiek en PER SLOT via slotBoolean/slotInt/slotLong, net als
+        // careSensAirSensorStartedAtMs(slot) e.d. hieronder, zodat slot A en slot B (2-sensoren-
+        // architectuur) elk hun eigen presoak-instelling en eigen agenda-item hebben, ook als ze
+        // toevallig hetzelfde sensortype draaien. Zie PresoakReminderCard.kt.
+        // Niet `private`: deze basisnamen worden door slotBoolean/slotInt/slotLong (AppSettings-
+        // klasseniveau, niet in dit Keys-object) opgevraagd — `private` in een object geldt
+        // alleen binnen dat object zelf, niet voor de buitenste klasse (RONDE 271-bugfix:
+        // live-build faalde hierop met "Cannot access ... it is private in AppSettings.Keys").
+        // RONDE 277 (op verzoek: "ik wil gewoon 1 kaart die voor alle sloten en alle sensoren
+        // geldt") — was per slot (slotBoolean/slotInt hieronder via de _BASE-namen), nu app-breed:
+        // gewone, vlakke keys, net als DISPLAY_UNIT hieronder. De agenda-planning zelf
+        // ([NEXT_PRESOAK_REMINDER_AT_MS_BASE] hieronder) blijft wel per slot.
+        val PRESOAK_ENABLED = booleanPreferencesKey("presoak_enabled")
+        val PRESOAK_HOURS = intPreferencesKey("presoak_hours")
+        const val NEXT_PRESOAK_REMINDER_AT_MS_BASE = "next_presoak_reminder_at_ms"
+        const val PRESOAK_CALENDAR_EVENT_ID_BASE = "presoak_calendar_event_id"
+        // RONDE 271 (op verzoek: "de echte einde melding die mag bij elke nieuwe sensor
+        // activatie in de agenda komen") — los van de presoak-keys hierboven: GEEN "hours"-
+        // instelling (altijd het EXACTE einde van de draagtijd, niet vervroegd). Per slot, net als
+        // de presoak-keys, zodat slot A/B onafhankelijk blijven.
+        const val END_OF_WEAR_REMINDER_AT_MS_BASE = "end_of_wear_reminder_at_ms"
+        const val END_OF_WEAR_CALENDAR_EVENT_ID_BASE = "end_of_wear_calendar_event_id"
+        // RONDE 274 (op verzoek: "hij moet alleen de eind melding plaatsen bij alle sensoren
+        // (muv de anubis g6) als die aan staat") — tot nu toe was er GEEN eigen schakelaar (zie de
+        // kdoc hierboven, inmiddels verouderd): SensorEndOfWearScheduler.scheduleIfNeeded() plaatste
+        // altijd stilzwijgend een melding. Default `true` (hiermee blijft het bestaande gedrag voor
+        // iedereen ongewijzigd totdat iemand 'm zelf uitzet) — zie SensorEndOfWearScheduler.kt's
+        // nieuwe gate aan het begin van scheduleIfNeeded().
+        // RONDE 277 — zie PRESOAK_ENABLED's kdoc hierboven, zelfde vereenvoudiging: app-breed i.p.v.
+        // per slot.
+        val END_OF_WEAR_REMINDER_ENABLED = booleanPreferencesKey("end_of_wear_reminder_enabled")
+
         // 13/08/2026 (editor, RONDE 104 — Fase 1) — mg/dL vs mmol/L-knop,
         // app-breed, geen per-slot: de weergave-eenheid is een
         // voorkeur van de gebruiker, geen eigenschap van een fysieke sensor
@@ -277,6 +321,10 @@ class AppSettings(private val context: Context) {
         intPreferencesKey("${base}_${slot.suffix}")
     private fun slotDouble(base: String, slot: SensorSlot): Preferences.Key<Double> =
         doublePreferencesKey("${base}_${slot.suffix}")
+    // RONDE 270 — ontbrak tot nu toe (geen enkel per-slot boolean-veld had het nodig gehad),
+    // nodig voor presoakEnabled(slot) hieronder.
+    private fun slotBoolean(base: String, slot: SensorSlot): Preferences.Key<Boolean> =
+        booleanPreferencesKey("${base}_${slot.suffix}")
 
     // 13/08/2026 (editor, RONDE 106) — zelfde fabriekspatroon als slotXxx()
     // hierboven, nu voor per-alarmtype instellingen i.p.v. per-sensor-slot.
@@ -605,6 +653,195 @@ class AppSettings(private val context: Context) {
 
     suspend fun getLibre3FilterMaxLeadMgdlOnce(): Double =
         context.dataStore.data.first()[Keys.LIBRE3_FILTER_MAX_LEAD_MGDL] ?: Libre3Filter.DEFAULT_MAX_LEAD_MGDL
+
+    // ============================================================
+    // RONDE 269 (Task A fase 2/4) — LibreView-koppeling + presoak-herinnering
+    // ============================================================
+
+    /** Default UIT: zonder koppeling gebruikt de NFC-activering (Libre3NfcActivator.kt) gewoon
+     *  [fakeAccountIdOnce] hieronder — activeren werkt dus altijd, ook zonder LibreView-account. */
+    val libre3LibreViewEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_LIBREVIEW_ENABLED] ?: false
+    }
+
+    suspend fun setLibre3LibreViewEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_LIBREVIEW_ENABLED] = enabled }
+    }
+
+    suspend fun isLibre3LibreViewEnabledOnce(): Boolean =
+        context.dataStore.data.first()[Keys.LIBRE3_LIBREVIEW_ENABLED] ?: false
+
+    val libre3LibreViewEmail: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_LIBREVIEW_EMAIL]
+    }
+
+    suspend fun setLibre3LibreViewEmail(email: String) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_LIBREVIEW_EMAIL] = email }
+    }
+
+    suspend fun getLibre3LibreViewEmailOnce(): String? =
+        context.dataStore.data.first()[Keys.LIBRE3_LIBREVIEW_EMAIL]
+
+    /** Nooit loggen — zelfde regel als de Dexcom G6-transmitter-ID (zie klasse-kdoc van
+     *  Libre3LibreViewLogin.kt zodra die bestaat): alleen de LENGTE mag in een diagnoselog. */
+    val libre3LibreViewPassword: Flow<String?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_LIBREVIEW_PASSWORD]
+    }
+
+    suspend fun setLibre3LibreViewPassword(password: String) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_LIBREVIEW_PASSWORD] = password }
+    }
+
+    suspend fun getLibre3LibreViewPasswordOnce(): String? =
+        context.dataStore.data.first()[Keys.LIBRE3_LIBREVIEW_PASSWORD]
+
+    /** Het echte, bij LibreView opgehaalde account-ID (patientId omgezet naar het 32-bits getal
+     *  dat dp_activation.hpp's activeringscommando nodig heeft) — null zolang nog niet opgehaald. */
+    val libre3LibreViewAccountId: Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_LIBREVIEW_ACCOUNT_ID]
+    }
+
+    suspend fun setLibre3LibreViewAccountId(id: Long) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_LIBREVIEW_ACCOUNT_ID] = id }
+    }
+
+    suspend fun getLibre3LibreViewAccountIdOnce(): Long? =
+        context.dataStore.data.first()[Keys.LIBRE3_LIBREVIEW_ACCOUNT_ID]
+
+    /** Eén keer willekeurig gegenereerd en daarna hergebruikt zolang LibreView-koppeling uit
+     *  staat — zie Libre3NfcActivator.kt's kdoc: dp_activation's CRC-commando accepteert elk
+     *  32-bits getal, een "echt" LibreView-account is voor activeren zelf niet nodig. */
+    val libre3FakeAccountId: Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_FAKE_ACCOUNT_ID]
+    }
+
+    suspend fun setLibre3FakeAccountId(id: Long) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FAKE_ACCOUNT_ID] = id }
+    }
+
+    /** Geeft het bestaande fake-ID terug, of genereert en bewaart er eenmalig een nieuwe (een
+     *  willekeurig, positief 31-bits getal — dp_activation gebruikt alleen de onderste 32 bits
+     *  van een int64, een positief getal voorkomt tekenverwarring verderop). */
+    suspend fun getOrCreateLibre3FakeAccountIdOnce(): Long {
+        val existing = context.dataStore.data.first()[Keys.LIBRE3_FAKE_ACCOUNT_ID]
+        if (existing != null) return existing
+        val fresh = (0 until Int.MAX_VALUE).random().toLong()
+        setLibre3FakeAccountId(fresh)
+        return fresh
+    }
+
+    // ============================================================
+    // RONDE 270 (op verzoek: "die presoak kaart wil ik bij iedere sensor kunnen gebruiken die een
+    // presoak mogelijk heeft, dus fsl en caresens") — generiek voor élk sensortype dat een presoak
+    // kent (FreeStyle Libre 3/CareSens Air). RONDE 277 — de schakelaar/uren-instelling zelf is
+    // sindsdien weer app-breed i.p.v. per slot (zie Keys.PRESOAK_ENABLED's kdoc), maar het GEPLANDE
+    // moment ([nextPresoakReminderAtMs] hieronder) blijft wél per slot: elke fysieke sensor heeft
+    // zijn eigen einddatum.
+    // ============================================================
+
+    // RONDE 277 (op verzoek: "het hoeft niet heel complex want de meeste gebruikers hebben toch
+    // maar 1 soort sensor en die zetten hem 1 keer aan of uit" / "ik wil gewoon 1 kaart die voor
+    // alle sloten en alle sensoren geldt") — was per SLOT (Ronde 270), nu weer app-breed: één
+    // schakelaar + één uren-instelling voor de presoak-melding, ongeacht welke sloten/sensoren er
+    // actief zijn. De OPSLAG van het geplande moment zelf ([nextPresoakReminderAtMs] hieronder)
+    // blijft wél per slot — elke fysieke sensor heeft natuurlijk zijn eigen einddatum.
+    val presoakEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.PRESOAK_ENABLED] ?: false
+    }
+
+    suspend fun setPresoakEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.PRESOAK_ENABLED] = enabled }
+    }
+
+    suspend fun isPresoakEnabledOnce(): Boolean =
+        context.dataStore.data.first()[Keys.PRESOAK_ENABLED] ?: false
+
+    /** 0-72 uur, zie SensorPresoakScheduler.kt. Default 24u, app-breed (zie klasse-kdoc hierboven). */
+    val presoakHours: Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[Keys.PRESOAK_HOURS] ?: 24
+    }
+
+    suspend fun setPresoakHours(hours: Int) {
+        context.dataStore.edit { prefs -> prefs[Keys.PRESOAK_HOURS] = hours.coerceIn(0, 72) }
+    }
+
+    suspend fun getPresoakHoursOnce(): Int =
+        context.dataStore.data.first()[Keys.PRESOAK_HOURS] ?: 24
+
+    /** Moment van de laatst aangemaakte agendaherinnering — alleen voor weergave ("volgende
+     *  melding op...") en om te bepalen of SensorPresoakScheduler een NIEUW agendapunt moet
+     *  maken (nieuwe sensor/nieuwe instelling) of niets hoeft te doen (al gepland). */
+    fun nextPresoakReminderAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[slotLong(Keys.NEXT_PRESOAK_REMINDER_AT_MS_BASE, slot)]
+    }
+
+    suspend fun setNextPresoakReminderAtMs(slot: SensorSlot, value: Long?) {
+        val key = slotLong(Keys.NEXT_PRESOAK_REMINDER_AT_MS_BASE, slot)
+        context.dataStore.edit { prefs ->
+            if (value == null) prefs.remove(key) else prefs[key] = value
+        }
+    }
+
+    suspend fun getNextPresoakReminderAtMsOnce(slot: SensorSlot): Long? =
+        context.dataStore.data.first()[slotLong(Keys.NEXT_PRESOAK_REMINDER_AT_MS_BASE, slot)]
+
+    suspend fun setPresoakCalendarEventId(slot: SensorSlot, value: Long?) {
+        val key = slotLong(Keys.PRESOAK_CALENDAR_EVENT_ID_BASE, slot)
+        context.dataStore.edit { prefs ->
+            if (value == null) prefs.remove(key) else prefs[key] = value
+        }
+    }
+
+    suspend fun getPresoakCalendarEventIdOnce(slot: SensorSlot): Long? =
+        context.dataStore.data.first()[slotLong(Keys.PRESOAK_CALENDAR_EVENT_ID_BASE, slot)]
+
+    // ============================================================
+    // RONDE 271/274 — "echte einde"-agendaherinnering: zie Keys.END_OF_WEAR_REMINDER_AT_MS_BASE's
+    // kdoc. Altijd het exacte einde (geen hours-instelling) — SensorEndOfWearScheduler.kt is de
+    // enige aanroeper. Sinds Ronde 274 WEL een eigen aan/uit-schakelaar (END_OF_WEAR_REMINDER_
+    // ENABLED_BASE, default aan) — zie SettingsScreen.kt's hernoemde "Sensor-eind-agendaherinnering"
+    // -kaart (vroeger PresoakReminderCard.kt).
+    // ============================================================
+
+    // RONDE 277 — zie [presoakEnabled]'s kdoc hierboven, zelfde app-brede vereenvoudiging: was per
+    // slot (Ronde 274), nu één schakelaar voor alle sloten/sensortypes samen (behalve Dexcom G6
+    // Anubis — die uitzondering blijft, zoals altijd, bij de AANROEPER, DexcomG6Driver.kt).
+    val endOfWearReminderEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.END_OF_WEAR_REMINDER_ENABLED] ?: true
+    }
+
+    suspend fun setEndOfWearReminderEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.END_OF_WEAR_REMINDER_ENABLED] = enabled }
+    }
+
+    suspend fun isEndOfWearReminderEnabledOnce(): Boolean =
+        context.dataStore.data.first()[Keys.END_OF_WEAR_REMINDER_ENABLED] ?: true
+
+    /** Flow-versie van [getEndOfWearReminderAtMsOnce], voor de reactieve "volgende melding op..."
+     *  -tekst in de kaart (zie nextPresoakReminderAtMs(slot) hierboven voor hetzelfde patroon). */
+    fun endOfWearReminderAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[slotLong(Keys.END_OF_WEAR_REMINDER_AT_MS_BASE, slot)]
+    }
+
+    suspend fun getEndOfWearReminderAtMsOnce(slot: SensorSlot): Long? =
+        context.dataStore.data.first()[slotLong(Keys.END_OF_WEAR_REMINDER_AT_MS_BASE, slot)]
+
+    suspend fun setEndOfWearReminderAtMs(slot: SensorSlot, value: Long?) {
+        val key = slotLong(Keys.END_OF_WEAR_REMINDER_AT_MS_BASE, slot)
+        context.dataStore.edit { prefs ->
+            if (value == null) prefs.remove(key) else prefs[key] = value
+        }
+    }
+
+    suspend fun getEndOfWearCalendarEventIdOnce(slot: SensorSlot): Long? =
+        context.dataStore.data.first()[slotLong(Keys.END_OF_WEAR_CALENDAR_EVENT_ID_BASE, slot)]
+
+    suspend fun setEndOfWearCalendarEventId(slot: SensorSlot, value: Long?) {
+        val key = slotLong(Keys.END_OF_WEAR_CALENDAR_EVENT_ID_BASE, slot)
+        context.dataStore.edit { prefs ->
+            if (value == null) prefs.remove(key) else prefs[key] = value
+        }
+    }
 
     /** RONDE 125 — zie [Keys.SMOOTHING_BREAK_OUT_FILTER_ENABLED]'s kdoc.
      *  Default UIT, zelfde reden als break-in: een gedragswijziging voor
@@ -936,6 +1173,9 @@ class AppSettings(private val context: Context) {
             // generieke fallback hieronder (die NIET reset bij een nieuwe
             // fysieke sensor van hetzelfde type).
             SensorType.DEXCOM_G7 -> dexcomG7SessionStartedAtMs(slot)
+            // RONDE 276 — zie [libre3SensorStartedAtMs]'s eigen kdoc: vóór deze ronde ontbrak
+            // JUGGLUCO_LIBRE3 hier volledig en viel dus in de `else`-tak hieronder.
+            SensorType.JUGGLUCO_LIBRE3 -> libre3SensorStartedAtMs(slot)
             else -> flowOf(null)
         }
 
@@ -1021,6 +1261,27 @@ class AppSettings(private val context: Context) {
 
     fun careSensAirSensorStartedAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
         prefs[slotLong("caresens_sensor_started_at_ms", slot)]
+    }
+
+    /**
+     * RONDE 276 (bugfix, na live-loganalyse: "kun je naar de timing van de fsl kijken") — Libre3
+     * ontbrak tot deze ronde volledig in [typeSpecificSensorStartedAtMsFlow], dus viel altijd terug
+     * op de generieke, NOOIT-per-fysieke-sensor-herziene [getOrInitSensorStartedAtMs] (zelfde
+     * bugklasse als CareSens Air/Dexcom G6/G7 vóór Ronde 122/183, zie [effectiveSensorSessionStartedAtMs]'s
+     * kdoc) — een NFC-heractivering van dezelfde of een nieuwe Libre3-sensor liet deze waarde dus
+     * gewoon op het allereerste-ooit-moment staan. Concreet gevolg: `BleConnectionService`'s eigen
+     * `libre3LifeCountMinutes()` (en dus de 5-minuten-AAPS-poort, zie
+     * `AAPS_FORWARD_MIN_LIFECOUNT_GAP`) bleef na een heractivering vergelijken met een stokoud,
+     * torenhoog "metingnummer" — de poort bleef daardoor potentieel uren/dagen dichtzitten na elke
+     * NFC-tik. Gezet door Libre3StatusScreen.kt's `performActivation()`, bij elke geslaagde
+     * (her)activering — net als [setCareSensAirSensorStartedAtMs] vanuit CareSensAirDriver.kt.
+     */
+    suspend fun setLibre3SensorStartedAtMs(slot: SensorSlot, value: Long) {
+        context.dataStore.edit { prefs -> prefs[slotLong("libre3_sensor_started_at_ms", slot)] = value }
+    }
+
+    fun libre3SensorStartedAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[slotLong("libre3_sensor_started_at_ms", slot)]
     }
 
     suspend fun setCareSensAirLastConnectedAtMs(slot: SensorSlot, value: Long) {

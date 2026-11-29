@@ -94,4 +94,13 @@ interface GlucoseReadingDao {
      *  Vervangen door [deleteFromForSlot]. */
     @Query("DELETE FROM glucose_readings WHERE timestampMs >= :fromMs AND slot = :slot")
     suspend fun deleteFromForSlot(fromMs: Long, slot: String)
+
+    /** RONDE 264 — zet [GlucoseReadingEntity.isFiveMinuteSample] op de ene rij die de Libre3-
+     *  5-minuten-poort (BleConnectionService.kt) als momentopname koos — ONGEACHT of die slot
+     *  ook daadwerkelijk de AAPS-actieve slot is/was op dat moment (zie die functie's kdoc).
+     *  `timestampMs + slot` is hier uniek genoeg: elke slot schrijft zijn eigen metingen met
+     *  eigen timestamps weg (zie GlucoseReadingEntity.kt's kdoc bij `slot`), dus geen aparte id
+     *  nodig. */
+    @Query("UPDATE glucose_readings SET isFiveMinuteSample = 1 WHERE timestampMs = :timestampMs AND slot = :slot")
+    suspend fun markFiveMinuteSample(timestampMs: Long, slot: String)
 }
