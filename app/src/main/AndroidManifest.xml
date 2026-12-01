@@ -157,6 +157,11 @@
          "Update nu" tikt, de nieuwe APK ophalen. Nooit automatisch/stil op
          de achtergrond geïnstalleerd. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 30/11/2026 (editor, RONDE 280, Task A fase 3 "metingen zenden naar LibreView") — nodig
+         voor ConnectivityManager.activeNetwork/getNetworkCapabilities()/registerNetworkCallback()
+         in Libre3LibreViewUploader.kt, dat zonder netwerk een upload uitstelt i.p.v. blind te
+         proberen (zie die klasse z'n kdoc voor het batterij-/netwerkgesprek dat hieraan voorafging). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 04/09/2026 (editor, RONDE 165) — nodig om, ná een door de gebruiker
          zelf getikte "Update nu"-knop, de systeem-installatiebevestiging
          voor de gedownloade APK te mogen openen (zie
@@ -304,12 +309,11 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- 28/11/2026 (editor, RONDE 264) — zie Libre3FiveMinuteAlarm.kt's kdoc: dezelfde
-             Doze-vrije-wekker-architectuur als PredictiveReconnectAlarmReceiver hierboven, maar
-             voor de Libre3-5-minuten-poort in BleConnectionService.kt's
-             aapsForwardLoopForLibre3(). Bewust exported="false", net als die andere wekker. -->
+        <!-- 30/11/2026 (editor, RONDE 281) — zelfde Doze-vrije-wekker-architectuur, nu voor de
+             LibreView-batch-upload-lus in BleConnectionService.kt's libreViewUploadLoopForLibre3().
+             Bewust exported="false", net als de andere twee wekkers hierboven. -->
         <receiver
-            android:name=".sensor.ble.Libre3FiveMinuteAlarmReceiver"
+            android:name=".sensor.ble.Libre3LibreViewUploadAlarmReceiver"
             android:enabled="true"
             android:exported="false" />
 

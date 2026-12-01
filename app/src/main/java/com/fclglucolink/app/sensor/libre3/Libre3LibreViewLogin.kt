@@ -56,7 +56,13 @@ object Libre3LibreViewLogin {
             val accountId: String,
             /** Het getal dat de NFC-activering straks nodig heeft, zie kdoc hierboven. */
             val accountIdNumber: Long,
-            val userToken: String
+            val userToken: String,
+            // RONDE 280 (Task A fase 3) — tot nu toe alleen gebruikt binnen deze login-call en
+            // daarna weggegooid; de upload-stap (Libre3LibreViewUploader.kt) heeft ze allebei
+            // zelf ook nodig (x-api-key-header, basis-URL voor /api/measurements) en logt dus
+            // niet opnieuw in voor elke upload-poging als deze twee al bekend zijn.
+            val apiKey: String,
+            val baseUrl: String
         ) : LoginResult
         data class Failed(val reason: String) : LoginResult
     }
@@ -162,7 +168,9 @@ object Libre3LibreViewLogin {
         return LoginResult.Success(
             accountId = accountId,
             accountIdNumber = accountIdNumberFromAccountId(accountId),
-            userToken = userToken
+            userToken = userToken,
+            apiKey = apiKey,
+            baseUrl = baseUrl
         )
     }
 

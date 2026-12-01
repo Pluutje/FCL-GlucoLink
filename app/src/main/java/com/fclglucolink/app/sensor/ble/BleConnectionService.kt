@@ -55,9 +55,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.fclglucolink.app.sensor.libre3.Libre3LibreViewUploader
 import com.fclglucolink.app.sensor.libre3.Libre3SlotRestartBridge
+import com.fclglucolink.app.sensor.libre3.Libre3StateStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.exp
 
@@ -251,14 +255,19 @@ class BleConnectionService : Service() {
         val smoother = KalmanSmoother()
         // RONDE 260 (TEST) — filter for the 1-minute Libre 3 readings, see Libre3Filter.
         val libre3Filter = Libre3Filter()
-        // RONDE 264 (hernoemd na feedback: dit is de laatst GEKOZEN 5-minuten-momentopname,
-        // niet per se de laatst DAADWERKELIJK naar AAPS verzonden meting — zie
-        // aapsForwardLoopForLibre3()'s kdoc) — Libre3's eigen "metingnummer" (minuten sinds
-        // sensorstart) en de meting zelf van de laatst gekozen 5-minuten-momentopname. Alleen
-        // gebruikt/gezet als deze slot Libre3 draait; voor elke andere sensor blijven deze twee
-        // velden gewoon null (die zenden nog steeds rechtstreeks vanuit de reading-collector
-        // hieronder, ongewijzigd).
-        var libre3LastSampleLifeCount: Int? = null
+        // RONDE 291 (op verzoek, na vergelijking met JugglucoNG's ExchangeUpdateGate: "neem dat
+        // maar over") — vervangt de oude klok-getriggerde AlarmManager-lus
+        // (aapsForwardLoopForLibre3, tot deze ronde) door een reactieve bucket-poort: elke
+        // binnenkomende Libre3-meting wordt in een epoch-uitgelijnd 5-minuten-blok ingedeeld
+        // (`timestampMs / AAPS_FORWARD_GRID_MS`), en de EERSTE meting die in een nieuw blok valt
+        // is de 5-minuten-momentopname — zie libre3HandleFiveMinuteSnapshot()'s kdoc voor de
+        // volledige vergelijking. `libre3LastSampleBucket` vervangt zo de oude
+        // `libre3LastSampleLifeCount` (metingnummer-gebaseerde "min-gap"-gate, nu overbodig: een
+        // blok-vergelijking kan nooit twee keer dezelfde 5 minuten kiezen). `libre3LastSampleReading`
+        // blijft ongewijzigd: de trend-referentie voor XDripBroadcaster. Alleen gebruikt/gezet als
+        // deze slot Libre3 draait; voor elke andere sensor blijven deze twee velden gewoon null
+        // (die zenden nog steeds rechtstreeks vanuit de reading-collector hieronder, ongewijzigd).
+        var libre3LastSampleBucket: Long? = null
         var libre3LastSampleReading: GlucoseReading? = null
         // Detectie van concurrerende apps (CompetingAppDetector).
         var sessionStartedAtMs: Long = 0L
@@ -348,10 +357,10 @@ class BleConnectionService : Service() {
                     runtime.activeSensorType = null
                     runtime.activeDeviceAddress = null
                     // RONDE 274 (CRITIEKE BUGFIX, live-melding: nieuwe sensor levert 1-minuut-
-                    // waarden, maar de 5-minuten-lus bleef voor altijd "tik overgeslagen —
-                    // metingnummer 0 nog te dicht op de vorige momentopname (4769, ondergrens 3)"
-                    // loggen) — root cause: ensureSlotConnected()'s eigen reset van
-                    // `libre3LastSampleLifeCount`/`libre3LastSampleReading`/smoother/filter (zie
+                    // waarden, maar de 5-minuten-poort bleef voor altijd "blok overgeslagen —
+                    // zelfde of ouder blok als de vorige momentopname" loggen) — root cause:
+                    // ensureSlotConnected()'s eigen reset van
+                    // `libre3LastSampleBucket`/`libre3LastSampleReading`/smoother/filter (zie
                     // verderop in die functie) zit achter `alreadyClearedForThisDevice ==
                     // deviceAddress`, en voor Libre3 is `deviceAddress` ALTIJD de vaste placeholder
                     // "juggluco" (zie Libre3SlotRestartBridge.kt's kdoc) — dus die check is na de
@@ -360,7 +369,7 @@ class BleConnectionService : Service() {
                     // bridge is per definitie altijd een nieuwe fysieke sensor (alleen
                     // performActivation() roept 'm aan, na een geslaagde NFC-activering) — dus hier
                     // expliciet, onvoorwaardelijk resetten, los van die kapotte check.
-                    runtime.libre3LastSampleLifeCount = null
+                    runtime.libre3LastSampleBucket = null
                     runtime.libre3LastSampleReading = null
                     runtime.smoother.reset()
                     runtime.libre3Filter.reset()
@@ -642,16 +651,15 @@ class BleConnectionService : Service() {
                     }
                 }
             }
-            // RONDE 264 — zie aapsForwardLoopForLibre3()'s kdoc: Libre3's eigen 1-minuut-
+            // RONDE 291 — zie libre3HandleFiveMinuteSnapshot()'s kdoc: Libre3's eigen 1-minuut-
             // metingen gaan NOOIT rechtstreeks vanuit de reading-collector hieronder naar AAPS
-            // (de twee `sensorType != JUGGLUCO_LIBRE3`-gates daar blijven ongewijzigd) — in
-            // plaats daarvan een losse, klok-getriggerde lus die zelf om de 5 minuten de laatst
-            // opgeslagen meting als momentopname kiest (altijd, ook als deze slot niet naar AAPS
-            // zendt — zie die functie's kdoc) en alleen daadwerkelijk broadcast als deze slot wél
-            // de AAPS-actieve slot is. Kind-coroutine van deze connectionJob: stopt vanzelf zodra
-            // deze slot herstart/stopt/van sensortype wisselt.
+            // (de twee `sensorType != JUGGLUCO_LIBRE3`-gates daar blijven ongewijzigd) — de
+            // 5-minuten-momentopname zelf wordt nu reactief, in diezelfde reading-collector,
+            // bepaald zodra een Libre3-meting opgeslagen wordt (geen losse klok-lus meer, zie die
+            // functie's kdoc voor waarom). De LibreView-batch-upload-lus hieronder blijft wél een
+            // losse, uur-getriggerde lus.
             if (sensorType == SensorType.JUGGLUCO_LIBRE3) {
-                launch { aapsForwardLoopForLibre3(slot, runtime) }
+                launch { libreViewUploadLoopForLibre3(slot) }
             }
             // Elke meting -> opslag + AAPS-broadcast. sensorStartedAtMs
             // komt altijd uit AppSettings (stabiel per gekozen sensor,
@@ -811,12 +819,12 @@ class BleConnectionService : Service() {
                             // eerste metingen van de nieuwe sensor.
                             runtime.smoother.reset()
                             runtime.libre3Filter.reset()
-                            // RONDE 264 — een echt nieuwe fysieke sensor begint ook met een
-                            // vers metingnummer-tegenhouder: de vorige sensor's lifeCount
-                            // (minuten sinds ZIJN start) heeft niets te maken met deze nieuwe
-                            // sensor's eigen telling, en de vorige "laatst gekozen momentopname"
-                            // hoort ook niet meer als trend-referentie te dienen.
-                            runtime.libre3LastSampleLifeCount = null
+                            // RONDE 264/291 — een echt nieuwe fysieke sensor begint ook met een
+                            // vers blok-tegenhouder: het vorige blok-nummer heeft niets te maken
+                            // met deze nieuwe sensor's eigen metingen, en de vorige "laatst
+                            // gekozen momentopname" hoort ook niet meer als trend-referentie te
+                            // dienen.
+                            runtime.libre3LastSampleBucket = null
                             runtime.libre3LastSampleReading = null
                             // 06/08/2026 (editor, RONDE 53) — zelfde
                             // moment: een eventueel nog getoonde waarde
@@ -879,6 +887,16 @@ class BleConnectionService : Service() {
                     // als "vorige" meting terugkrijgen.
                     val previousReadingForBroadcast = readingStore.latestReading(slot = slot).first()
                     readingStore.record(smoothedReading, slot)
+                    // RONDE 291 — zie libre3HandleFiveMinuteSnapshot()'s kdoc: Libre3's 5-minuten-
+                    // momentopname voor AAPS wordt nu meteen hier, reactief, gekozen i.p.v. door een
+                    // losse klok-lus.
+                    if (sensorType == SensorType.JUGGLUCO_LIBRE3) {
+                        libre3HandleFiveMinuteSnapshot(slot, runtime, smoothedReading)
+                    }
+                    // RONDE 280/281 (Task A fase 3) — GEEN upload-poging meer hier per meting (dat
+                    // zou de telefoon elke minuut even belasten, zie het batterijgesprek) — de lokale
+                    // opslag hierboven IS de backlog; libreViewUploadLoopForLibre3() hieronder stuurt
+                    // 'm eens per uur (plus bij verbinden/loskoppelen/netwerk-terugkeer) in één batch.
                     // RONDE 256 — raw / calibrated / filtered of the AAPS-sending (reference) sensor to a
                     // CSV file, for the comparison with the Juggluco (Libre 3) test. Writing only.
                     if (sensorType != SensorType.JUGGLUCO_LIBRE3 && settings.getAapsActiveSlotOnce() == slot) {
@@ -888,7 +906,11 @@ class BleConnectionService : Service() {
                             )
                         }
                     }
-                    // RONDE 256 — readings of the Juggluco (Libre 3) test sensor never go to AAPS.
+                    // RONDE 285 (was: "readings of the Juggluco (Libre 3) test sensor never go to
+                    // AAPS" — stale since RONDE 264 added aapsForwardLoopForLibre3() below, which
+                    // DOES broadcast Libre3 to AAPS, just on its own 5-minute clock instead of every
+                    // 1-minute reading) — Libre3 is excluded HERE only to avoid double-broadcasting
+                    // every 1-minute reading on top of that 5-minute loop, not to keep it off AAPS.
                     if (settings.getAapsActiveSlotOnce() == slot && sensorType != SensorType.JUGGLUCO_LIBRE3) {
                         // 20/08/2026 (editor, RONDE 115) — zie
                         // XDripBroadcaster.kt's kdoc bij sourceInfo(): AAN ->
@@ -1201,108 +1223,133 @@ class BleConnectionService : Service() {
      * op de eerstvolgende meting.
      */
     /**
-     * RONDE 264 (TEST, taak B van de "volledige overname"-routekaart) — Libre3 levert elke
-     * minuut een meting (zie Libre3Session/Libre3Filter), maar AAPS verwacht een stabiele
-     * 5-minuten-cadans. Bewust GEEN reading-getriggerde poort (die zou meeschommelen met
-     * jitter in de BLE-aankomsttijden, en zou bij een gemiste minuut dat hele AAPS-interval
-     * gewoon overslaan) — in plaats daarvan tikt deze lus zelf op de wandklok, op een vast
-     * 5-minuten-grid, met een korte marge (`AAPS_FORWARD_GRACE_MS`) zodat de "echte"
-     * 5de-minuut-meting meestal al binnen is vóór er gekeken wordt. Op elke tik wordt gewoon de
-     * laatst-opgeslagen 1-minuut-meting gepakt — ontbreekt de 5de toevallig, dan is dat vanzelf
-     * de 4de, precies zoals besproken.
+     * RONDE 291 (op verzoek, na vergelijking met JugglucoNG's `ExchangeUpdateGate`: "neem dat maar
+     * over") — vervangt [aapsForwardLoopForLibre3] (tot deze ronde: een losse, klok-getriggerde
+     * AlarmManager-lus met een vaste grace-marge). Libre3 levert elke minuut een meting, maar AAPS
+     * verwacht een stabiele 5-minuten-cadans. In plaats van zelf op de wandklok te TIKKEN en dan de
+     * laatst-opgeslagen meting te PAKKEN, reageert deze functie nu direct op elke binnenkomende
+     * meting (aangeroepen vanuit de reading-collector, meteen na `readingStore.record()`): ze deelt
+     * de meting in een epoch-uitgelijnd 5-minuten-blok in (`timestampMs / AAPS_FORWARD_GRID_MS`,
+     * dus vast op xx:00/xx:05/.../xx:55 — net als het oude grid) en de EERSTE meting die in een
+     * NIEUW blok valt, is de 5-minuten-momentopname.
      *
-     * Ondergrens tegen te-vroeg/dubbel kiezen: Libre3's eigen "metingnummer" is simpelweg het
-     * aantal minuten sinds de sensor startte, al aanwezig in elke [GlucoseReading] via
-     * `(timestampMs - sensorStartedAtMs) / 60_000` (zie [libre3LifeCountMinutes]) — geen
-     * aparte kolom nodig. Pas gekozen als dat minstens [AAPS_FORWARD_MIN_LIFECOUNT_GAP] hoger
-     * is dan bij de vorige keuze; is dat niet zo, dan wordt deze ronde gewoon overgeslagen
-     * (niet ingehaald) en wacht de lus op de volgende tik.
+     * Vergelijking met de oude lus (zie Juggluco's `ExchangeUpdateGate.kt`, hetzelfde principe:
+     * `bucket = tijdstempel / intervalMs`, eerste meting van een nieuw blok wint):
+     * - Geen vaste grace-marge meer nodig: de oude lus moest GOKKEN hoe laat na elke kloktik de
+     *   "echte" 5de-minuut-meting al binnen zou zijn (RONDE 286 zette die marge van 18s naar 35s,
+     *   op basis van een gemeten landingsfase van ~21-26s) — een gok die bij een toekomstige
+     *   BLE-(her)verbinding met een andere landingsfase een heel AAPS-interval kon laten missen.
+     *   Deze bucket-poort heeft niets te gokken: ze reageert op wat er binnenkomt, wanneer het ook
+     *   binnenkomt.
+     * - Geen apart "metingnummer-ondergrens"-mechanisme (`AAPS_FORWARD_MIN_LIFECOUNT_GAP`) meer
+     *   nodig: een blok-vergelijking (`bucket > lastBucket`) kan per constructie nooit twee keer
+     *   dezelfde 5 minuten kiezen, dus die aparte gate was overbodige complexiteit.
+     * - Verzendmoment ligt hierdoor gemiddeld ~9-14s EERDER dan bij de oude lus (die wachtte tot
+     *   de grace-marge verstreken was, ook als de meting al eerder binnen was) — niet dat dit voor
+     *   de dosering uitmaakt: AAPS berekent de leeftijd van een meting altijd uit de ingebakken
+     *   tijdstempel, nooit uit het ontvangstmoment, dus dat verschil is puur kosmetisch.
      *
-     * 28/11/2026 (editor, RONDE 264, op verzoek na live-feedback) — deze 5-minuten-keuze gebeurt
-     * voor ELKE Libre3-slot, OOK als die slot niet de AAPS-actieve slot is: zo laat de grafiek
-     * (via [GlucoseReading.isFiveMinuteSample]) altijd zien welke meting bij een echte
-     * 5-minuten-cyclus zou horen — dat maakt bijvoorbeeld de keuze "is een net gestarte sensor
-     * in de niet-zendende slot al betrouwbaar genoeg" een stuk eenvoudiger. Alleen de
-     * daadwerkelijke [XDripBroadcaster.broadcast]-aanroep naar AAPS blijft voorwaardelijk op
-     * `settings.aapsActiveSlot`.
+     * 28/11/2026 (RONDE 264, behouden) — deze 5-minuten-keuze gebeurt voor ELKE Libre3-slot, OOK
+     * als die slot niet de AAPS-actieve slot is: zo laat de grafiek (via
+     * [GlucoseReading.isFiveMinuteSample]) altijd zien welke meting bij een echte 5-minuten-cyclus
+     * zou horen. Alleen de daadwerkelijke [XDripBroadcaster.broadcast]-aanroep naar AAPS blijft
+     * voorwaardelijk op `settings.aapsActiveSlot`.
      *
-     * Kind-coroutine van [runtime]'s eigen connectionJob (zie ensureSlotConnected()): stopt dus
-     * vanzelf zodra deze slot herstart/stopt/van sensortype wisselt, geen eigen opruimcode
-     * nodig. De twee bestaande `sensorType != JUGGLUCO_LIBRE3`-gates in de gewone
-     * reading-collector hieronder blijven ongewijzigd — Libre3 gaat UITSLUITEND via deze lus
-     * naar AAPS.
-     *
-     * 28/11/2026 (editor, RONDE 264, BUGFIX na live-loganalyse) — wachtte tot deze ronde met een
-     * kale coroutine-`delay()` tot de volgende kloktik. Zie [Libre3FiveMinuteAlarm]'s kdoc: dat
-     * bleek Doze-kwetsbaar (intervallen 3m24s-6m36s i.p.v. een stabiele 5 min in het
-     * logbestand), exact het patroon dat [PredictiveReconnectAlarm] voor een ander mechanisme
-     * al eerder identificeerde en oploste. Nu dezelfde Doze-vrije AlarmManager-wekker, met
-     * dezelfde defensieve `withTimeoutOrNull()`-bovengrens als terugval als de wekker ooit
-     * zelf niet afgaat (bv. gebruiker heeft "Exacte alarms" losgekoppeld).
+     * Geen eigen coroutine/opruimcode meer nodig (in tegenstelling tot de oude lus): dit is een
+     * gewone functie, aangeroepen synchroon binnen de bestaande reading-collector-coroutine, die
+     * toch al stopt zodra deze slot herstart/stopt/van sensortype wisselt.
      */
-    private suspend fun aapsForwardLoopForLibre3(slot: SensorSlot, runtime: SlotRuntime) {
-        DiagnosticFileLogger.log("Libre3 5-minuten-lus (slot=$slot): gestart")
-        while (true) {
-            val now = System.currentTimeMillis()
-            val nextTickMs = ((now / AAPS_FORWARD_GRID_MS) + 1) * AAPS_FORWARD_GRID_MS + AAPS_FORWARD_GRACE_MS
-            val delayMs = nextTickMs - now
-            val deferred = Libre3FiveMinuteAlarm.schedule(this@BleConnectionService, slot, delayMs)
-            try {
-                withTimeoutOrNull(delayMs + 30_000L) { deferred.await() }
-            } finally {
-                Libre3FiveMinuteAlarm.cancel(this@BleConnectionService, slot)
-            }
+    private suspend fun libre3HandleFiveMinuteSnapshot(
+        slot: SensorSlot,
+        runtime: SlotRuntime,
+        candidate: GlucoseReading
+    ) {
+        val bucket = candidate.timestampMs / AAPS_FORWARD_GRID_MS
+        val lastBucket = runtime.libre3LastSampleBucket
+        if (lastBucket != null && bucket <= lastBucket) {
+            // Deze meting hoort bij een blok dat al een momentopname heeft (of is ouder/gelijk,
+            // bv. een dubbele/vertraagde levering) — niets te doen, wacht op de eerste meting van
+            // het volgende blok.
+            return
+        }
 
-            val candidate = readingStore.latestReading(slot = slot).first()
-            if (candidate == null) {
-                DiagnosticFileLogger.log("Libre3 5-minuten-lus (slot=$slot): tik overgeslagen — nog geen opgeslagen meting")
-                continue
-            }
-            val candidateLifeCount = libre3LifeCountMinutes(candidate)
-            val lastSampleLifeCount = runtime.libre3LastSampleLifeCount
-            if (lastSampleLifeCount != null && candidateLifeCount - lastSampleLifeCount < AAPS_FORWARD_MIN_LIFECOUNT_GAP) {
-                DiagnosticFileLogger.log(
-                    "Libre3 5-minuten-lus (slot=$slot): tik overgeslagen — metingnummer $candidateLifeCount nog te dicht op " +
-                        "de vorige momentopname ($lastSampleLifeCount, ondergrens $AAPS_FORWARD_MIN_LIFECOUNT_GAP)"
-                )
-                continue
-            }
+        // Vanaf hier: dit IS de 5-minuten-momentopname voor deze slot, ongeacht of hij ook
+        // daadwerkelijk naar AAPS gaat — zie functie-kdoc hierboven. Eerst de VORIGE momentopname
+        // bewaren (voor de trendberekening van XDripBroadcaster hieronder), dan pas de
+        // runtime-velden bijwerken — anders zou de zojuist gekozen meting zichzelf als "vorige"
+        // teruggeven.
+        val previousSampleForTrend = runtime.libre3LastSampleReading
+        readingStore.markFiveMinuteSample(candidate.timestampMs, slot)
+        runtime.libre3LastSampleBucket = bucket
+        runtime.libre3LastSampleReading = candidate
 
-            // Vanaf hier: dit IS de 5-minuten-momentopname voor deze slot, ongeacht of hij ook
-            // daadwerkelijk naar AAPS gaat — zie klasse-kdoc hierboven. Eerst de VORIGE
-            // momentopname bewaren (voor de trendberekening van XDripBroadcaster hieronder),
-            // dan pas de runtime-velden bijwerken — anders zou de zojuist gekozen meting zichzelf
-            // als "vorige" teruggeven.
-            val previousSampleForTrend = runtime.libre3LastSampleReading
-            readingStore.markFiveMinuteSample(candidate.timestampMs, slot)
-            runtime.libre3LastSampleLifeCount = candidateLifeCount
-            runtime.libre3LastSampleReading = candidate
-
-            if (settings.getAapsActiveSlotOnce() == slot) {
-                val universalSourceCode = settings.isXdripUniversalSourceCodeEnabledOnce()
-                XDripBroadcaster.broadcast(
-                    this@BleConnectionService,
-                    candidate,
-                    universalSourceCode,
-                    previousSampleForTrend
-                )
-                DiagnosticFileLogger.log(
-                    "Libre3 5-minuten-lus (slot=$slot): momentopname gekozen EN naar AAPS verzonden — " +
-                        "${candidate.glucoseMgdl} mg/dL, metingnummer $candidateLifeCount, tijdstip=" +
-                        java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(candidate.timestampMs))
-                )
-            } else {
-                DiagnosticFileLogger.log(
-                    "Libre3 5-minuten-lus (slot=$slot): momentopname gekozen (${candidate.glucoseMgdl} mg/dL, " +
-                        "metingnummer $candidateLifeCount) — NIET naar AAPS verzonden, deze slot is niet de AAPS-actieve slot"
-                )
-            }
+        if (settings.getAapsActiveSlotOnce() == slot) {
+            val universalSourceCode = settings.isXdripUniversalSourceCodeEnabledOnce()
+            XDripBroadcaster.broadcast(
+                this@BleConnectionService,
+                candidate,
+                universalSourceCode,
+                previousSampleForTrend
+            )
+            DiagnosticFileLogger.log(
+                "Libre3 5-minuten-poort (slot=$slot): momentopname gekozen EN naar AAPS verzonden — " +
+                    "${candidate.glucoseMgdl} mg/dL, blok=$bucket, tijdstip=" +
+                    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(candidate.timestampMs))
+            )
+        } else {
+            DiagnosticFileLogger.log(
+                "Libre3 5-minuten-poort (slot=$slot): momentopname gekozen (${candidate.glucoseMgdl} mg/dL, " +
+                    "blok=$bucket) — NIET naar AAPS verzonden, deze slot is niet de AAPS-actieve slot"
+            )
         }
     }
 
-    /** RONDE 264 — zie [aapsForwardLoopForLibre3]'s kdoc. */
-    private fun libre3LifeCountMinutes(reading: GlucoseReading): Int =
-        ((reading.timestampMs - reading.sensorStartedAtMs) / 60_000L).toInt()
+    /**
+     * RONDE 280/281 (Task A fase 3, "metingen zenden naar LibreView") — zie
+     * Libre3LibreViewUploader.kt's klasse-kdoc voor het volledige ontwerp (batch-upload i.p.v.
+     * per meting). Deze lus bepaalt alleen WANNEER [Libre3LibreViewUploader.attemptBatchUpload]
+     * aangeroepen wordt, niet HOE — drie momenten:
+     *
+     * 1. Meteen bij het starten van deze lus (sensor net verbonden) — vangt zowel een gloednieuwe
+     *    sensor (eerste registratie + sensor-start-event) als een offline-periode sinds de vorige
+     *    sessie in één keer op, zonder op de eerste volle uur-tik te hoeven wachten.
+     * 2. Elk uur via [Libre3LibreViewUploadAlarm] — zelfde Doze-vrije AlarmManager-architectuur
+     *    als [aapsForwardLoopForLibre3]'s 5-minuten-wekker hierboven, zie die kdoc voor de
+     *    analyse van waarom een kale `delay()` hier niet volstaat.
+     * 3. Eenmalig in de `finally` zodra deze lus stopt (sensor losgekoppeld/gewisseld) — een
+     *    laatste flush zodat er nooit tot wel 59 minuten ongestuurde data blijft liggen tot de
+     *    volgende sensor toevallig weer verbindt. `NonCancellable`: deze coroutine wordt op dat
+     *    moment zelf al geannuleerd (ouder-`connectionJob` stopt), een gewone suspend-aanroep zou
+     *    meteen een CancellationException krijgen vóór er iets verstuurd is.
+     *
+     * Kind-coroutine van [runtime]'s eigen connectionJob, net als [aapsForwardLoopForLibre3] —
+     * stopt dus vanzelf (op de laatste flush hierboven na) zodra deze slot herstart/stopt/van
+     * sensortype wisselt.
+     */
+    private suspend fun libreViewUploadLoopForLibre3(slot: SensorSlot) {
+        DiagnosticFileLogger.log("LibreView-upload-lus (slot=$slot): gestart")
+        Libre3LibreViewUploader.onLoopStarted(this@BleConnectionService, slot)
+        try {
+            runCatching { Libre3LibreViewUploader.attemptBatchUpload(this@BleConnectionService, slot) }
+            while (true) {
+                val deferred = Libre3LibreViewUploadAlarm.schedule(this@BleConnectionService, slot, LIBREVIEW_UPLOAD_INTERVAL_MS)
+                try {
+                    withTimeoutOrNull(LIBREVIEW_UPLOAD_INTERVAL_MS + 30_000L) { deferred.await() }
+                } finally {
+                    Libre3LibreViewUploadAlarm.cancel(this@BleConnectionService, slot)
+                }
+                runCatching { Libre3LibreViewUploader.attemptBatchUpload(this@BleConnectionService, slot) }
+            }
+        } finally {
+            Libre3LibreViewUploader.onLoopStopped(slot)
+            withContext(NonCancellable) {
+                withTimeoutOrNull(20_000L) {
+                    runCatching { Libre3LibreViewUploader.attemptBatchUpload(this@BleConnectionService, slot) }
+                }
+            }
+            DiagnosticFileLogger.log("LibreView-upload-lus (slot=$slot): gestopt (laatste flush geprobeerd)")
+        }
+    }
 
     private suspend fun applySmoothingIfEnabled(
         reading: GlucoseReading,
@@ -1317,12 +1364,32 @@ class BleConnectionService : Service() {
         // the chart and the status screen show raw and filtered side by side.
         if (sensorType == SensorType.JUGGLUCO_LIBRE3) {
             if (!settings.isLibre3FilterEnabledOnce()) return reading
+            // RONDE 283 (op verzoek: "ipv de schuiven een 3 knoppen systeem met weak/medium/
+            // strong" + "een eigen inloop en uitloop filter instelbaar") — de knop levert de
+            // basis-alpha/lead/max-lead (Libre3FilterStrength), de inloop-/uitloop-demping
+            // hieronder trekt alpha/lead daar vandaan GELEIDELIJK (lerp, geen harde stap, zie
+            // CLAUDE.md's "gradual transitions"-regel) naar een zwaar gedempte stand toe, net als
+            // het algemene inloop-/uitloopfilter dat met de Kalman-sterkte doet — alleen werkt dit
+            // hier op de Libre3-eigen alpha/lead i.p.v. op KalmanSmoother's Q. Libre3 gebruikt
+            // bewust NOOIT de algemene SMOOTHING_BREAK_IN/OUT_FILTER_*-instellingen (zie de
+            // vroege return hierboven/hieronder in deze functie) — eigen instellingen op de FSL3-
+            // kaart zelf, zie Libre3SettingsCard.kt.
+            val strength = settings.getLibre3FilterStrengthOnce()
+            val dampFactor = maxOf(
+                computeLibre3BreakInDecayFactor(reading.timestampMs, slot),
+                computeLibre3BreakOutDecayFactor(reading.timestampMs, slot)
+            ).coerceIn(0.0, 1.0)
+            // Zwaarst gedempte stand tijdens volle inloop/uitloop: lage alpha (veel gladstrijken),
+            // geen lead (geen vooruitschuiven) — dezelfde richting als Libre3FilterStrength.STRONG,
+            // maar met een nog lagere vloer zodat er ook vanuit WEAK/MEDIUM echt iets te merken is.
+            val dampedAlpha = lerp(strength.alpha, 0.05, dampFactor)
+            val dampedLead = lerp(strength.leadMinutes, 0.0, dampFactor)
             val out = libre3Filter.filter(
                 rawMgdl = reading.glucoseMgdl,
                 timestampMs = reading.timestampMs,
-                alpha = settings.getLibre3FilterAlphaOnce(),
-                leadMinutes = settings.getLibre3FilterLeadMinutesOnce(),
-                maxLeadMgdl = settings.getLibre3FilterMaxLeadMgdlOnce()
+                alpha = dampedAlpha,
+                leadMinutes = dampedLead,
+                maxLeadMgdl = strength.maxLeadMgdl
             )
             return reading.copy(glucoseMgdl = out.glucoseMgdl)
         }
@@ -1434,6 +1501,56 @@ class BleConnectionService : Service() {
 
         val hoursUntilEnd = (endAtMs - nowMs) / 3_600_000.0
         if (hoursUntilEnd <= 0.0) return 1.0 // op of voorbij het geschatte einde: veiligst volle demping aannemen.
+
+        val tau = durationHours / 5.0
+        return exp(-hoursUntilEnd / tau).coerceIn(0.0, 1.0)
+    }
+
+    /** RONDE 283 — lineaire interpolatie, [a] bij t=0 naar [b] bij t=1. Gebruikt om alpha/lead
+     *  GELEIDELIJK (geen harde stap) naar de gedempte stand te trekken tijdens Libre3's eigen
+     *  inloop-/uitloopfilter, zie [applySmoothingIfEnabled]. */
+    private fun lerp(a: Double, b: Double, t: Double): Double = a + (b - a) * t
+
+    /**
+     * RONDE 283 — Libre3's EIGEN inloopdemping (los van [computeBreakInDecayFactor] hierboven, dat
+     * nooit voor Libre3 aangeroepen wordt). Zelfde exponentiële opbouw/afbouw (τ = duur/5) als het
+     * algemene filter, maar met de eigen LIBRE3_FILTER_BREAK_IN_*-instellingen van de FSL3-kaart
+     * (Libre3SettingsCard.kt) en [AppSettings.effectiveSensorSessionStartedAtMs] (kent Libre3's
+     * eigen sensorStartedAtMs al, zie die functie's `when`).
+     */
+    private suspend fun computeLibre3BreakInDecayFactor(nowMs: Long, slot: SensorSlot): Double {
+        if (!settings.isLibre3BreakInFilterEnabledOnce()) return 0.0
+        val durationHours = settings.getLibre3BreakInFilterDurationHoursOnce()
+        if (durationHours <= 0.0) return 0.0
+
+        val startedAtMs = settings.effectiveSensorSessionStartedAtMs(slot, SensorType.JUGGLUCO_LIBRE3)
+        val hoursSinceStart = (nowMs - startedAtMs) / 3_600_000.0
+        if (hoursSinceStart < 0.0) return 1.0 // klok-scheefstand: veiligst aannemen dat de sensor net gestart is.
+
+        val tau = durationHours / 5.0
+        return exp(-hoursSinceStart / tau).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * RONDE 283 — spiegelbeeld van [computeLibre3BreakInDecayFactor] hierboven, met de eigen
+     * LIBRE3_FILTER_BREAK_OUT_*-instellingen. Anders dan [computeBreakOutDecayFactor] (dat voor
+     * CareSens Air/G6 met een SCHATTING van het einde moet werken) kent Libre3 het echte einde van
+     * de looptijd al exact uit de NFC-activering (`Libre3State.officialEndMs`, zie
+     * Libre3Activation.kt/Libre3StatusScreen.kt's performActivation()) — gebruikt die waarde als
+     * ze er is, en valt alleen terug op een schatting (14 dagen vanaf sensorStartMs) voor een
+     * sensor die vóór RONDE 263 geactiveerd is en dus nog geen officialEndMs heeft opgeslagen.
+     */
+    private suspend fun computeLibre3BreakOutDecayFactor(nowMs: Long, slot: SensorSlot): Double {
+        if (!settings.isLibre3BreakOutFilterEnabledOnce()) return 0.0
+        val durationHours = settings.getLibre3BreakOutFilterDurationHoursOnce()
+        if (durationHours <= 0.0) return 0.0
+
+        val state = Libre3StateStore.load(this, slot) ?: return 0.0
+        val fourteenDaysMs = 14L * 24 * 3_600_000L
+        val endAtMs = state.officialEndMs ?: (state.sensorStartMs + fourteenDaysMs)
+
+        val hoursUntilEnd = (endAtMs - nowMs) / 3_600_000.0
+        if (hoursUntilEnd <= 0.0) return 1.0 // op of voorbij het (geschatte) einde: veiligst volle demping aannemen.
 
         val tau = durationHours / 5.0
         return exp(-hoursUntilEnd / tau).coerceIn(0.0, 1.0)
@@ -1832,13 +1949,12 @@ class BleConnectionService : Service() {
         // bewust ruim om onnodig netwerkverkeer te vermijden.
         private const val UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000L
 
-        // RONDE 264 — zie [aapsForwardLoopForLibre3]'s kdoc.
-        /** Het wandklok-grid waarop Libre3's AAPS-zending tikt. */
+        // RONDE 264/291 — zie [libre3HandleFiveMinuteSnapshot]'s kdoc.
+        /** Het epoch-uitgelijnde 5-minuten-blok waarop Libre3's AAPS-zending bucketet. */
         private const val AAPS_FORWARD_GRID_MS = 5 * 60_000L
-        /** Marge na elke grid-tik, zodat de "echte" 5de-minuut-meting meestal al binnen is. */
-        private const val AAPS_FORWARD_GRACE_MS = 18_000L
-        /** Ondergrens in Libre3-metingnummers (minuten sinds sensorstart) t.o.v. de vorige
-         *  zending — voorkomt dat dezelfde of een te-dichtbij-liggende meting opnieuw gaat. */
-        private const val AAPS_FORWARD_MIN_LIFECOUNT_GAP = 3
+
+        // RONDE 281 — zie [libreViewUploadLoopForLibre3]'s kdoc: 1 keer per uur i.p.v. elke
+        // minuut, op verzoek na het batterijgesprek ("niet iedere minuut de telefoon belasten").
+        private const val LIBREVIEW_UPLOAD_INTERVAL_MS = 60 * 60_000L
     }
 }

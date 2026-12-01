@@ -46,6 +46,14 @@ interface GlucoseReadingDao {
     @Query("SELECT * FROM glucose_readings WHERE slot = :slot ORDER BY timestampMs DESC LIMIT 1")
     fun latestReadingForSlot(slot: String): Flow<GlucoseReadingEntity?>
 
+    /** RONDE 281 (Task A fase 3, LibreView-batchupload) — eenmalig (geen Flow), strikt NA
+     *  [afterMs] zodat een cursor ("tot hier al verstuurd") nooit dezelfde rij twee keer
+     *  oplevert, oplopend in tijd (LibreView moet de volgorde zien waarin de sensor ze maakte)
+     *  en begrensd op [limit] zodat één upload-poging nooit een onbegrensd grote JSON-batch
+     *  probeert te bouwen/versturen — zie Libre3LibreViewUploader.kt's klasse-kdoc. */
+    @Query("SELECT * FROM glucose_readings WHERE slot = :slot AND timestampMs > :afterMs ORDER BY timestampMs ASC LIMIT :limit")
+    suspend fun readingsForSlotAfter(slot: String, afterMs: Long, limit: Int): List<GlucoseReadingEntity>
+
     /** Huishouding — voorkomt dat de tabel onbeperkt blijft groeien.
      *  Aangeroepen bij elke insert vanuit GlucoseReadingStore. */
     @Query("DELETE FROM glucose_readings WHERE timestampMs < :beforeMs")

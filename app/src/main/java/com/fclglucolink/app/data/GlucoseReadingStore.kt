@@ -111,4 +111,9 @@ class GlucoseReadingStore(context: Context) {
     suspend fun markFiveMinuteSample(timestampMs: Long, slot: SensorSlot) {
         dao.markFiveMinuteSample(timestampMs, slot.name)
     }
+
+    /** RONDE 281 — zie GlucoseReadingDao.readingsForSlotAfter()'s kdoc: de batch die
+     *  Libre3LibreViewUploader.kt bij één upload-poging naar LibreView stuurt. */
+    suspend fun readingsSince(slot: SensorSlot, afterMs: Long, limit: Int): List<GlucoseReading> =
+        dao.readingsForSlotAfter(slot.name, afterMs, limit).map { it.toReading() }
 }

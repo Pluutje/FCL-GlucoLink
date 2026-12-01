@@ -19,8 +19,9 @@ import com.fclglucolink.app.calibration.manualCalibrationStillValid
 import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.caresensair.CareSensAirScanResult
+import com.fclglucolink.app.sensor.libre3.Libre3LibreViewSession
 import com.fclglucolink.app.sensor.simulator.PersistedSimulatorMode
-import com.fclglucolink.app.smoothing.Libre3Filter
+import com.fclglucolink.app.smoothing.Libre3FilterStrength
 import com.fclglucolink.app.smoothing.SmoothingStrength
 import com.fclglucolink.app.ui.AppLanguage
 import com.fclglucolink.app.ui.GlucoseUnit
@@ -153,9 +154,21 @@ class AppSettings(private val context: Context) {
         // RONDE 260 (TEST) — own filter for the 1-minute Libre 3 readings, see
         // smoothing/Libre3Filter.kt. Independent of the general smoothing switch above.
         val LIBRE3_FILTER_ENABLED = booleanPreferencesKey("libre3_filter_enabled")
-        val LIBRE3_FILTER_ALPHA = doublePreferencesKey("libre3_filter_alpha")
-        val LIBRE3_FILTER_LEAD_MINUTES = doublePreferencesKey("libre3_filter_lead_minutes")
-        val LIBRE3_FILTER_MAX_LEAD_MGDL = doublePreferencesKey("libre3_filter_max_lead_mgdl")
+        // RONDE 283 (op verzoek: "ipv de schuiven een 3 knoppen systeem met weak/medium/strong") —
+        // vervangt de drie losse LIBRE3_FILTER_ALPHA/LEAD_MINUTES/MAX_LEAD_MGDL-sliders door één
+        // enum-keuze, zie smoothing/Libre3Filter.kt's Libre3FilterStrength.
+        val LIBRE3_FILTER_STRENGTH = stringPreferencesKey("libre3_filter_strength")
+
+        // RONDE 283 (op verzoek: "daarnaast moet ook op deze kaart een eigen inloop en uitloop
+        // filter instelbaar zijn") — eigen, Libre3-specifieke inloop-/uitloopdemping, losse
+        // instellingen van de algemene SMOOTHING_BREAK_IN/OUT_FILTER_* hierboven (de Libre3-tak van
+        // applySmoothingIfEnabled() in BleConnectionService.kt gebruikt de algemene nooit, zie die
+        // functie's kdoc), zodat de FSL3-kaart zelfstandig blijft. Zelfde opzet/standaardwaarden
+        // (uit, 24u/48u) als het algemene paar.
+        val LIBRE3_FILTER_BREAK_IN_ENABLED = booleanPreferencesKey("libre3_filter_breakin_enabled")
+        val LIBRE3_FILTER_BREAK_IN_DURATION_HOURS = doublePreferencesKey("libre3_filter_breakin_duration_hours")
+        val LIBRE3_FILTER_BREAK_OUT_ENABLED = booleanPreferencesKey("libre3_filter_breakout_enabled")
+        val LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS = doublePreferencesKey("libre3_filter_breakout_duration_hours")
 
         // RONDE 269 (Task A fase 2/4) — LibreView-koppeling, zie de "FreeStyle Libre 3"-kaart in
         // Libre3StatusScreen.kt. App-breed (één LibreView-account), niet per slot — vandaar geen
@@ -167,6 +180,18 @@ class AppSettings(private val context: Context) {
         val LIBRE3_LIBREVIEW_PASSWORD = stringPreferencesKey("libre3_libreview_password")
         val LIBRE3_LIBREVIEW_ACCOUNT_ID = longPreferencesKey("libre3_libreview_account_id")
         val LIBRE3_FAKE_ACCOUNT_ID = longPreferencesKey("libre3_fake_account_id")
+        // RONDE 280 (Task A fase 3, "metingen zenden naar LibreView") — de inlog-stap (fase 2)
+        // haalde deze drie al op maar gooide ze na de login-call weg; nu persistent zodat een
+        // upload-poging niet steeds opnieuw hoeft in te loggen (3 extra HTTP-rondjes) en zodat de
+        // sessie een app-herstart overleeft. App-breed, net als de andere LibreView-velden hierboven
+        // (één account, geen per-slot koppeling).
+        val LIBRE3_LIBREVIEW_API_KEY = stringPreferencesKey("libre3_libreview_api_key")
+        val LIBRE3_LIBREVIEW_BASE_URL = stringPreferencesKey("libre3_libreview_base_url")
+        val LIBRE3_LIBREVIEW_USER_TOKEN = stringPreferencesKey("libre3_libreview_user_token")
+        // Vaste, eenmalig gegenereerde "uniqueIdentifier" voor dit toestel (zie
+        // Libre3LibreViewUploader.kt's kdoc) — JugglucoNG bewaart ook een vast, willekeurig UUID
+        // per toestel in plaats van er bij elke upload een nieuwe te verzinnen.
+        val LIBRE3_LIBREVIEW_DEVICE_ID = stringPreferencesKey("libre3_libreview_device_id")
         // RONDE 270 (op verzoek: "die presoak kaart wil ik bij iedere sensor kunnen gebruiken die
         // een presoak mogelijk heeft, dus fsl en caresens") — was Libre3-only en app-breed
         // (LIBRE3_PRESOAK_*); nu generiek en PER SLOT via slotBoolean/slotInt/slotLong, net als
@@ -185,6 +210,13 @@ class AppSettings(private val context: Context) {
         val PRESOAK_HOURS = intPreferencesKey("presoak_hours")
         const val NEXT_PRESOAK_REMINDER_AT_MS_BASE = "next_presoak_reminder_at_ms"
         const val PRESOAK_CALENDAR_EVENT_ID_BASE = "presoak_calendar_event_id"
+        // RONDE 280 — welke sensor-serienummer al bij LibreView geregistreerd is (PUT
+        // /api/nisperson, zie Libre3LibreViewUploader.kt) op dit slot, zodat dat niet bij elke
+        // upload opnieuw hoeft. Per slot: slot A en slot B kunnen elk een eigen Libre3-sensor
+        // hebben lopen.
+        const val LIBRE3_LIBREVIEW_REGISTERED_SERIAL_BASE = "libre3_libreview_registered_serial"
+        // RONDE 281 — zie getLibre3LibreViewLastSentAtMsOnce()'s kdoc.
+        const val LIBRE3_LIBREVIEW_LAST_SENT_AT_MS_BASE = "libre3_libreview_last_sent_at_ms"
         // RONDE 271 (op verzoek: "de echte einde melding die mag bij elke nieuwe sensor
         // activatie in de agenda komen") — los van de presoak-keys hierboven: GEEN "hours"-
         // instelling (altijd het EXACTE einde van de draagtijd, niet vervroegd). Per slot, net als
@@ -621,38 +653,66 @@ class AppSettings(private val context: Context) {
     suspend fun isLibre3FilterEnabledOnce(): Boolean =
         context.dataStore.data.first()[Keys.LIBRE3_FILTER_ENABLED] ?: true
 
-    val libre3FilterAlpha: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_ALPHA] ?: Libre3Filter.DEFAULT_ALPHA
+    private fun parseLibre3FilterStrength(raw: String?): Libre3FilterStrength =
+        runCatching { raw?.let { Libre3FilterStrength.valueOf(it) } }.getOrNull() ?: Libre3FilterStrength.MEDIUM
+
+    val libre3FilterStrength: Flow<Libre3FilterStrength> = context.dataStore.data.map { prefs ->
+        parseLibre3FilterStrength(prefs[Keys.LIBRE3_FILTER_STRENGTH])
     }
 
-    suspend fun setLibre3FilterAlpha(value: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_ALPHA] = value }
+    suspend fun setLibre3FilterStrength(value: Libre3FilterStrength) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_STRENGTH] = value.name }
     }
 
-    suspend fun getLibre3FilterAlphaOnce(): Double =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_ALPHA] ?: Libre3Filter.DEFAULT_ALPHA
+    suspend fun getLibre3FilterStrengthOnce(): Libre3FilterStrength =
+        parseLibre3FilterStrength(context.dataStore.data.first()[Keys.LIBRE3_FILTER_STRENGTH])
 
-    val libre3FilterLeadMinutes: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_LEAD_MINUTES] ?: Libre3Filter.DEFAULT_LEAD_MINUTES
+    /** RONDE 283 — zie [Keys.LIBRE3_FILTER_BREAK_IN_ENABLED]'s kdoc. Default UIT, zelfde reden als
+     *  het algemene inloopfilter: een gedragswijziging moet bewust aangezet worden. */
+    val libre3BreakInFilterEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_FILTER_BREAK_IN_ENABLED] ?: false
     }
 
-    suspend fun setLibre3FilterLeadMinutes(value: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_LEAD_MINUTES] = value }
+    suspend fun setLibre3BreakInFilterEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_IN_ENABLED] = enabled }
     }
 
-    suspend fun getLibre3FilterLeadMinutesOnce(): Double =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_LEAD_MINUTES] ?: Libre3Filter.DEFAULT_LEAD_MINUTES
+    suspend fun isLibre3BreakInFilterEnabledOnce(): Boolean =
+        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_IN_ENABLED] ?: false
 
-    val libre3FilterMaxLeadMgdl: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_MAX_LEAD_MGDL] ?: Libre3Filter.DEFAULT_MAX_LEAD_MGDL
+    val libre3BreakInFilterDurationHours: Flow<Double> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_FILTER_BREAK_IN_DURATION_HOURS] ?: 24.0
     }
 
-    suspend fun setLibre3FilterMaxLeadMgdl(value: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_MAX_LEAD_MGDL] = value }
+    suspend fun setLibre3BreakInFilterDurationHours(hours: Double) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_IN_DURATION_HOURS] = hours }
     }
 
-    suspend fun getLibre3FilterMaxLeadMgdlOnce(): Double =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_MAX_LEAD_MGDL] ?: Libre3Filter.DEFAULT_MAX_LEAD_MGDL
+    suspend fun getLibre3BreakInFilterDurationHoursOnce(): Double =
+        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_IN_DURATION_HOURS] ?: 24.0
+
+    /** RONDE 283 — zie [Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED]'s kdoc. Default UIT, zelfde reden. */
+    val libre3BreakOutFilterEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED] ?: false
+    }
+
+    suspend fun setLibre3BreakOutFilterEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED] = enabled }
+    }
+
+    suspend fun isLibre3BreakOutFilterEnabledOnce(): Boolean =
+        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED] ?: false
+
+    val libre3BreakOutFilterDurationHours: Flow<Double> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS] ?: 48.0
+    }
+
+    suspend fun setLibre3BreakOutFilterDurationHours(hours: Double) {
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS] = hours }
+    }
+
+    suspend fun getLibre3BreakOutFilterDurationHoursOnce(): Double =
+        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS] ?: 48.0
 
     // ============================================================
     // RONDE 269 (Task A fase 2/4) — LibreView-koppeling + presoak-herinnering
@@ -728,6 +788,71 @@ class AppSettings(private val context: Context) {
         val fresh = (0 until Int.MAX_VALUE).random().toLong()
         setLibre3FakeAccountId(fresh)
         return fresh
+    }
+
+    // ============================================================
+    // RONDE 280 (Task A fase 3, "metingen zenden naar LibreView") — sessiegegevens die de
+    // login-stap (fase 2) al ophaalt maar tot nu toe weggooide, zie Libre3LibreViewUploader.kt's
+    // klasse-kdoc voor het hele upload-ontwerp.
+    // ============================================================
+
+    suspend fun setLibre3LibreViewSession(apiKey: String, baseUrl: String, userToken: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LIBRE3_LIBREVIEW_API_KEY] = apiKey
+            prefs[Keys.LIBRE3_LIBREVIEW_BASE_URL] = baseUrl
+            prefs[Keys.LIBRE3_LIBREVIEW_USER_TOKEN] = userToken
+        }
+    }
+
+    /** `null` zodra één van de drie ontbreekt — dan moet er eerst (opnieuw) ingelogd worden. */
+    suspend fun getLibre3LibreViewSessionOnce(): Libre3LibreViewSession? {
+        val prefs = context.dataStore.data.first()
+        val apiKey = prefs[Keys.LIBRE3_LIBREVIEW_API_KEY]
+        val baseUrl = prefs[Keys.LIBRE3_LIBREVIEW_BASE_URL]
+        val userToken = prefs[Keys.LIBRE3_LIBREVIEW_USER_TOKEN]
+        if (apiKey.isNullOrBlank() || baseUrl.isNullOrBlank() || userToken.isNullOrBlank()) return null
+        return Libre3LibreViewSession(apiKey, baseUrl, userToken)
+    }
+
+    suspend fun clearLibre3LibreViewSession() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.LIBRE3_LIBREVIEW_API_KEY)
+            prefs.remove(Keys.LIBRE3_LIBREVIEW_BASE_URL)
+            prefs.remove(Keys.LIBRE3_LIBREVIEW_USER_TOKEN)
+        }
+    }
+
+    /** Vast, eenmalig willekeurig UUID voor dit toestel ("uniqueIdentifier" in de LibreView-body) —
+     *  zie Libre3LibreViewUploader.kt. */
+    suspend fun getOrCreateLibre3LibreViewDeviceIdOnce(): String {
+        val existing = context.dataStore.data.first()[Keys.LIBRE3_LIBREVIEW_DEVICE_ID]
+        if (!existing.isNullOrBlank()) return existing
+        val fresh = java.util.UUID.randomUUID().toString()
+        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_LIBREVIEW_DEVICE_ID] = fresh }
+        return fresh
+    }
+
+    /** Het sensor-serienummer dat voor dit slot al bij LibreView geregistreerd is (PUT
+     *  /api/nisperson) — `null`/afwijkend van de huidige sensor betekent: nog registreren. */
+    suspend fun getLibre3LibreViewRegisteredSerialOnce(slot: SensorSlot): String? =
+        context.dataStore.data.first()[slotString(Keys.LIBRE3_LIBREVIEW_REGISTERED_SERIAL_BASE, slot)]
+
+    suspend fun setLibre3LibreViewRegisteredSerial(slot: SensorSlot, serial: String) {
+        context.dataStore.edit { prefs ->
+            prefs[slotString(Keys.LIBRE3_LIBREVIEW_REGISTERED_SERIAL_BASE, slot)] = serial
+        }
+    }
+
+    /** RONDE 281 — cursor "tot en met dit tijdstip al naar LibreView verstuurd" per slot, zie
+     *  Libre3LibreViewUploader.kt's klasse-kdoc (batch-upload i.p.v. per meting). `null` = nog
+     *  nooit iets verstuurd op dit slot. Overleeft app-herstart EN een offline-periode: de
+     *  volgende upload-poging leest gewoon alles sinds deze cursor uit de lokale database, dus
+     *  nooit een gat, ongeacht hoelang er geen netwerk was. */
+    suspend fun getLibre3LibreViewLastSentAtMsOnce(slot: SensorSlot): Long? =
+        context.dataStore.data.first()[slotLong(Keys.LIBRE3_LIBREVIEW_LAST_SENT_AT_MS_BASE, slot)]
+
+    suspend fun setLibre3LibreViewLastSentAtMs(slot: SensorSlot, value: Long) {
+        context.dataStore.edit { prefs -> prefs[slotLong(Keys.LIBRE3_LIBREVIEW_LAST_SENT_AT_MS_BASE, slot)] = value }
     }
 
     // ============================================================

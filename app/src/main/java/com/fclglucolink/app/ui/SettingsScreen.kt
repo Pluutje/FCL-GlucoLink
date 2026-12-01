@@ -305,22 +305,26 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     )
                     Text(
                         tr(
-                            "Send every sensor (including the simulator) as a " +
-                                "single source description that's trusted for " +
-                                "\"SMB Always\" on both AAPS 3 and AAPS 4 — at " +
-                                "the cost of AAPS/Nightscout showing a generic " +
-                                "Dexcom label instead of the actual sensor. Off " +
-                                "sends the best-matching description per sensor " +
-                                "instead, which may not enable SMB Always on " +
-                                "every AAPS version.",
-                            "Stuurt elke sensor (inclusief de simulator) als één " +
-                                "brontype-omschrijving die vertrouwd wordt voor " +
-                                "\"SMB Always\" op zowel AAPS 3 als AAPS 4 — ten " +
-                                "koste van een generieke Dexcom-label in AAPS/" +
-                                "Nightscout in plaats van de echte sensor. Uit " +
-                                "stuurt in plaats daarvan per sensor de best " +
-                                "passende omschrijving, wat mogelijk niet op elke " +
-                                "AAPS-versie SMB Always inschakelt."
+                            "Dexcom G6/G7 and FreeStyle Libre 3 already send their own, honestly " +
+                                "labelled source that's trusted for \"SMB Always\" on both AAPS 3 " +
+                                "and AAPS 4 — this switch never touches those. CareSens Air, " +
+                                "Accu-Chek SmartGuide and the simulator are not reliably trusted on " +
+                                "every AAPS version (the simulator and SmartGuide not on any). On " +
+                                "sends those three a generic Dexcom label instead so \"SMB Always\" " +
+                                "still works for them too — including continuous SMB-testing on the " +
+                                "simulator — at the cost of AAPS/Nightscout not showing the real " +
+                                "source name. Off sends each its own description instead, which may " +
+                                "not enable SMB Always on every AAPS version.",
+                            "Dexcom G6/G7 en FreeStyle Libre 3 sturen al hun eigen, eerlijke " +
+                                "brontype dat vertrouwd wordt voor \"SMB Always\" op zowel AAPS 3 " +
+                                "als AAPS 4 — deze schakelaar raakt die drie nooit. CareSens Air, " +
+                                "Accu-Chek SmartGuide en de simulator zijn niet op elke AAPS-versie " +
+                                "betrouwbaar vertrouwd (de simulator en SmartGuide op geen enkele). " +
+                                "Aan stuurt die drie in plaats daarvan een generieke Dexcom-label " +
+                                "zodat \"SMB Always\" ook voor hen werkt — inclusief doorlopend " +
+                                "SMB-testen op de simulator — ten koste van de echte bronnaam in " +
+                                "AAPS/Nightscout. Uit stuurt voor elk hun eigen omschrijving, wat " +
+                                "mogelijk niet op elke AAPS-versie SMB Always inschakelt."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary

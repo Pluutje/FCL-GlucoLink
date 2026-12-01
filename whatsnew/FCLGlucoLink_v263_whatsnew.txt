@@ -1,0 +1,15 @@
+LibreView-upload (Libre 3): nu 1x per uur in plaats van elke minuut, plus bugfix zodat metingen ook echt in de grafiek verschijnen.
+
+Libre 3-filter: inloop-/uitloopfilter toegevoegd, dalingen worden iets extra gedempt.
+
+Verzending naar AAPS (Libre 3): 5-minuten-momentopname wordt robuuster gekozen.
+
+Vertrouwde broncode: Dexcom G6/G7 en Libre 3 sturen altijd hun eigen vertrouwde naam.
+---EN---
+LibreView upload (Libre 3): now once an hour instead of every minute, plus a bugfix so readings actually show up in the chart.
+
+Libre 3 filter: break-in/break-out filter added, falls are damped a bit more.
+
+Sending to AAPS (Libre 3): the 5-minute snapshot is now picked more robustly.
+
+Trusted source code: Dexcom G6/G7 and Libre 3 always send their own trusted name.

@@ -120,16 +120,40 @@ object XDripBroadcaster {
     //    getest (Ronde 88 hierboven) — een echte meting weegt zwaarder dan de
     //    statische code-analyse alleen.
     //
+    // RONDE 287 (BUGFIX, op verzoek: "ik wil dat glucolink de juiste naam meestuurt die door
+    // AAPS als vertrouwd wordt gezien, en alleen bij de andere sensoren [CareSens/SmartGuide] de
+    // dummy naam als de knop universeel vertrouwde broncode aanstaat") — de doorsnede-analyse
+    // hierboven (Ronde 115, punt 4) had dit eigenlijk al beantwoord: Dexcom G6 ("AAPS-Dexcom"),
+    // Dexcom G7 ("G7") en Libre3 ("Libre3") sturen HIERONDER elk al hun eigen naam die in BEIDE
+    // whitelists (V3 + V4) zit — die drie zijn dus altijd al vertrouwd, met een eerlijke,
+    // herkenbare naam in AAPS/Nightscout. Tot deze ronde overschreef de universele schakelaar ook
+    // DIE drie met de kale "AAPS-Dexcom"-dummy zodra 'ie aanstond — zinloos (ze waren al
+    // vertrouwd) en onnodig misleidend (een Libre3 of G7 zou dan als "AAPS-Dexcom" tonen i.p.v.
+    // onder zijn eigen naam).
+    //
+    // RONDE 288 (op verzoek: "de simulator moet ook als de knop aanstaat vertrouwd worden, dat
+    // geeft ook de simulatie de mogelijkheid met smb continu te testen") — CareSens Air ("Random",
+    // alleen op V4 vertrouwd, nooit op V3), Accu-Chek SmartGuide ("AccuChek", op GEEN ENKELE versie
+    // vertrouwd) ÉN de simulator ("FCLGlucoLinkSimulator", ook nooit vertrouwd) krijgen de dummy
+    // zodra de schakelaar aanstaat — alleen de drie al-vertrouwde sensortypes hierboven blijven
+    // altijd hun eigen, eerlijke naam sturen, met of zonder de schakelaar.
+    private val NATIVELY_TRUSTED_SENSORS = setOf(
+        SensorType.DEXCOM_G6, SensorType.DEXCOM_G7, SensorType.JUGGLUCO_LIBRE3
+        // Alle ANDERE SensorType-waarden (CareSens Air, Accu-Chek SmartGuide, de simulator) staan
+        // bewust NIET in deze set: geen van die drie heeft een eigen naam die AAPS native
+        // vertrouwt, dus voor hen is het juist de BEDOELING dat de schakelaar ze naar de dummy
+        // overschrijft — zie [sourceInfo] hieronder.
+    )
+
     // [universalSourceCode] (AppSettings.xdripUniversalSourceCodeEnabled, door de
     // aanroeper gelezen — zie SlotRuntime/BleConnectionService.kt, zelfde "buiten
     // deze klasse gelezen, hier alleen het kale resultaat binnenkrijgen"-patroon
-    // als smoothing/KalmanSmoother.kt's breakInDecayFactor/strength): AAN ->
-    // "AAPS-Dexcom" voor ELKE sensortype, ook de simulator. UIT (default) -> de
-    // bestaande, per-sensortype "best kloppende" omschrijving hieronder,
-    // ongewijzigd.
+    // als smoothing/KalmanSmoother.kt's breakInDecayFactor/strength): AAN -> "AAPS-Dexcom" voor
+    // elk sensortype dat NIET al van zichzelf vertrouwd is (zie [NATIVELY_TRUSTED_SENSORS]). UIT
+    // (default) -> de bestaande, per-sensortype "best kloppende" omschrijving hieronder,
+    // ongewijzigd. Voor de drie al-vertrouwde sensortypes verandert de schakelaar niets.
     private fun sourceInfo(sensorType: SensorType, universalSourceCode: Boolean): String {
-        if (universalSourceCode) return "AAPS-Dexcom"
-        return when (sensorType) {
+        val own = when (sensorType) {
             SensorType.CARESENS_AIR -> "Random"
             SensorType.DEXCOM_G6 -> "AAPS-Dexcom"
             SensorType.DEXCOM_G7 -> "G7"
@@ -137,6 +161,8 @@ object XDripBroadcaster {
             SensorType.SIMULATOR -> "FCLGlucoLinkSimulator"
             SensorType.JUGGLUCO_LIBRE3 -> "Libre3"
         }
+        if (universalSourceCode && sensorType !in NATIVELY_TRUSTED_SENSORS) return "AAPS-Dexcom"
+        return own
     }
 
     /** 05/08/2026 (editor, RONDE 41, na een melding dat de richtingspijl een

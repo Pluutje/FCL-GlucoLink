@@ -366,10 +366,12 @@ private fun SensorCard(sensor: SensorType, isActive: Boolean, onClick: () -> Uni
                     )
                     sensor == SensorType.JUGGLUCO_LIBRE3 -> Text(
                         tr(
-                            "No pairing. 1-minute data from a FreeStyle Libre 3. " +
-                                "Use the free slot, not the AAPS slot. Never goes to AAPS.",
-                            "Geen koppeling. 1-minuutdata van een FreeStyle Libre 3. " +
-                                "Gebruik het vrije slot, niet het AAPS-slot. Gaat nooit naar AAPS."
+                            "No pairing. 1-minute data from a FreeStyle Libre 3, with a 5-minute " +
+                                "snapshot sent to AAPS when this slot is set as \"Send BG to AAPS " +
+                                "from\" in Settings.",
+                            "Geen koppeling. 1-minuutdata van een FreeStyle Libre 3, met een " +
+                                "5-minuten-momentopname naar AAPS als dit slot bij \"Zend BG naar " +
+                                "AAPS vanaf\" in Instellingen staat."
                         ),
                         color = MaterialTheme.colorScheme.secondary
                     )
