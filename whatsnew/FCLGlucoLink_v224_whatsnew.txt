@@ -1,5 +1,0 @@
-Dexcom G7 / ONE+: koppelen en verbinden is betrouwbaarder. Valt de verbinding met een bekende sensor binnen enkele seconden weg, dan probeert de app het meteen opnieuw in plaats van 5 minuten te wachten, zodat er minder gaten in de metingen komen. Tijdens de eerste 30 minuten van een nieuwe sensor (opwarmen) slaat de app onnodige verbindingen over. Bij een eerste koppeling wacht de app 15 minuten na elke 3 mislukte pogingen, omdat de sensor zichzelf anders blokkeert. Een onverwachte fout laat de app niet meer stoppen en staat met de reden in het logbestand.
-
-Dexcom G7 / ONE+: bij een nieuwe sensor begint de looptijd nu opnieuw. Eerder bleef de looptijd van de vorige sensor staan (bijvoorbeeld 21 dagen), waardoor ook de kalibratie van de vorige sensor nog meetelde. Dat is opgelost.
-
-Melding op het vergrendelscherm: de grote waarde is nu die van de sensor die naar AAPS stuurt. De andere sensor staat eronder.

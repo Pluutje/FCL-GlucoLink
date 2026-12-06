@@ -410,11 +410,15 @@ fun DexcomG6StatusScreen(
             // bepalen) — alleen zichtbaar wanneer deze slot's transmitter
             // als Anubis herkend is (voor Original is het transmitter-eigen
             // "Sensor life" hierboven al betrouwbaar, dus geen extra invoer
-            // nodig). Gebruikt door BleConnectionService.kt's
-            // computeBreakOutDecayFactor() om de fictieve einddatum voor de
-            // uitloop-demping te bepalen — zie AppSettings.
-            // dexcomG6ExpectedLifespanDays()'s kdoc. Range 7-30 dagen: 14
-            // dagen als gangbare praktijkwaarde, 20+ voor langere looptijden.
+            // nodig).
+            //
+            // RONDE 295 — werd gebruikt door BleConnectionService.kt's
+            // computeBreakOutDecayFactor() voor de (inmiddels verwijderde, nu puur
+            // ruis-gestuurde) uitloop-demping. Dit veld bleef WEL nodig: zie
+            // AppSettings.dexcomG6ExpectedLifespanDays()'s kdoc — het is nu
+            // uitsluitend nog de terugval voor DexcomG6Driver.kt's eind-van-
+            // looptijd-agendaherinnering. Range 7-30 dagen: 14 dagen als
+            // gangbare praktijkwaarde, 20+ voor langere looptijden.
             if (transmitterType == DexcomG6TransmitterType.ANUBIS) {
                 Text(
                     "Expected sensor lifespan",
@@ -422,8 +426,9 @@ fun DexcomG6StatusScreen(
                 )
                 Text(
                     "This transmitter's own \"Sensor life\" figure above " +
-                        "isn't reliable for Anubis clones — used for the " +
-                        "break-out filter's estimated end date (Settings).",
+                        "isn't reliable for Anubis clones — used as a fallback " +
+                        "for the end-of-wear calendar reminder, until this " +
+                        "transmitter has reported its own typical sensor days.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary
                 )

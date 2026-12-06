@@ -2,6 +2,7 @@ package com.fclglucolink.app.smoothing
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -129,7 +130,9 @@ import kotlin.math.sqrt
  *
  * Twee, aan elkaar gekoppelde ingrepen (zie [breakInExtraRMgdlSq]/
  * [breakInThresholdBoost] in [smooth]), beide alleen bij een stijgende
- * afwijking en beide geschaald met [breakInDecayFactor]:
+ * afwijking en beide geschaald met `breakInDecayFactor` (RONDE 295 —
+ * deze was ooit een eigen parameter van [smooth], inmiddels vervangen door
+ * `edgeStrength` = de RONDE-239-ruispoort zelf, zie [smooth]'s kdoc):
  * 1. Extra meetruis bovenop de bestaande Huber-achtige rEff-opblazing —
  *    dempt de GEWONE Kalman-winst, dus ook geleidelijke/2-van-3-bevestigde
  *    stijgingen.
@@ -140,21 +143,19 @@ import kotlin.math.sqrt
  *    procesruis Q, niet via R, dus een gematigde R-ophoging zou de
  *    resulterende Kalman-winst nauwelijks temperen.)
  *
- * [breakInDecayFactor] zelf (0..1) wordt BUITEN deze klasse berekend
+ * `breakInDecayFactor` werd destijds (0..1) BUITEN deze klasse berekend
  * (BleConnectionService.kt) uit de tijd sinds de sensor-startsleutel (per
  * slot, sensortype-specifiek waar beschikbaar — CareSens Air/Dexcom G6
  * hebben elk hun eigen, al bestaande "sessie gestart op"-tijdstip) en de
  * ingestelde duur (AppSettings.breakInFilterDurationHours, standaard 24u):
- * exponentieel, τ = duur / 5, dus na precies de ingestelde duur is nog maar
- * ~0,7% van de correctie over — voor de gebruiker niet te onderscheiden van
- * helemaal uitgewerkt (een instelling van 24 uur betekent dat het filter na
- * 24 uur volledig is uitgewerkt), terwijl de afbouw
- * zelf toch vloeiend blijft, geen knik op het afbouwmoment. Bewust GLOBAAL,
- * niet per sensortype (in principe heeft iedere sensor er last van, dus dit
- * hoeft niet sensor-afhankelijk te zijn) — deze
- * klasse zelf weet niets van instellingen of sensortype, precies zoals
- * [AlarmSoundPlayer.start]'s `alertMode`-parameter: de instelling wordt
- * buiten gelezen, hier komt alleen het kale, al-berekende getal binnen.
+ * exponentieel, τ = duur / 5, dus na precies de ingestelde duur was nog maar
+ * ~0,7% van de correctie over. Bewust GLOBAAL, niet per sensortype (in
+ * principe heeft iedere sensor er last van, dus dit hoefde niet
+ * sensor-afhankelijk te zijn) — deze klasse zelf wist niets van instellingen
+ * of sensortype, precies zoals [AlarmSoundPlayer.start]'s `alertMode`-
+ * parameter: de instelling werd buiten gelezen, hier kwam alleen het kale,
+ * al-berekende getal binnen. RONDE 295 verving dit hele tijdschema — zie
+ * [smooth]'s kdoc voor de reden en de vervanging.
  *
  * BEWUST BUITEN SCOPE: de kalibratiekant (CalibrationEngine/
  * SplineCalibrationMath) blijft ongemoeid — op verzoek, aangezien niet
@@ -188,8 +189,8 @@ import kotlin.math.sqrt
  *
  * Bewust NIET in de constructor gebakken (in tegenstelling tot hoe je een
  * "vaste sterkte-instelling" misschien zou verwachten): exact hetzelfde
- * patroon als [breakInDecayFactor] hierboven — de sterkte wordt BUITEN deze
- * klasse gelezen (BleConnectionService.kt, uit AppSettings.smoothingStrength)
+ * patroon als `breakInDecayFactor` hierboven had — de sterkte wordt BUITEN
+ * deze klasse gelezen (BleConnectionService.kt, uit AppSettings.smoothingStrength)
  * en bij elke aanroep van [smooth] meegegeven, zodat een wijziging in
  * Settings direct op de eerstvolgende meting doorwerkt, zonder de sensor
  * opnieuw te hoeven koppelen of de service te herstarten.
@@ -198,20 +199,22 @@ import kotlin.math.sqrt
  * eigenlijk precies omgekeerd werkt t.o.v. de breakin-filter — bovenop de
  * basis (ongeacht welke stand gekozen is) en even sterk als breakin, dus in
  * principe een omgekeerde kopie — na CareSens Air-meldingen dat sensoren
- * de laatste dagen van hun looptijd weer instabiel worden) — [smooth] krijgt
- * er een tweede, gelijkwaardig parameter [breakOutDecayFactor] bij. Beide
- * factoren worden gecombineerd tot één `edgeStrength` (het maximum van de
- * twee — ze horen bij niet-overlappende delen van de looptijd, begin resp.
- * eind, dus er is nooit een reden om ze op te tellen) en delen vanaf daar
+ * de laatste dagen van hun looptijd weer instabiel worden) — [smooth] kreeg
+ * er een tweede, gelijkwaardig parameter `breakOutDecayFactor` bij. Beide
+ * factoren werden gecombineerd tot één `edgeStrength` (het maximum van de
+ * twee — ze hoorden bij niet-overlappende delen van de looptijd, begin resp.
+ * eind, dus was er nooit een reden om ze op te tellen) en deelden vanaf daar
  * LETTERLIJK dezelfde twee ingrepen ([breakInExtraRMgdlSq]/
  * [breakInThresholdBoost]) als de bestaande inloop-demping — een spiegel-
  * kopie in tijd, geen los mechanisme met eigen constantes. Net als
- * [breakInDecayFactor] wordt [breakOutDecayFactor] zelf BUITEN deze klasse
- * berekend (BleConnectionService.kt's `computeBreakOutDecayFactor()`), nu
- * uit het aantal uren TOT een geschatte eind-datum i.p.v. uren SINDS de
- * start — zie die functie's kdoc voor hoe die einddatum per sensortype
- * bepaald wordt (vaste looptijd voor CareSens Air/stock-G6, een handmatig
- * ingestelde verwachte looptijd voor een G6 met Anubis-transmitter).
+ * `breakInDecayFactor` werd `breakOutDecayFactor` zelf BUITEN deze klasse
+ * berekend (BleConnectionService.kt's `computeBreakOutDecayFactor()`), uit
+ * het aantal uren TOT een geschatte eind-datum i.p.v. uren SINDS de start
+ * (vaste looptijd voor CareSens Air/stock-G6, een handmatig ingestelde
+ * verwachte looptijd voor een G6 met Anubis-transmitter). RONDE 295 verving
+ * dit hele tijdschema (inloop ÉN uitloop) door de ruispoort zelf, zonder
+ * tijdfactor — zie [smooth]'s kdoc; de Anubis-instelling is daarmee ook
+ * vervallen.
  *
  * Tweede uitbreiding uit hetzelfde verzoek, na doorvragen ("Nu, dit lezende
  * denk ik toch alleen beide op de stijging, en de dalingen als die verdacht
@@ -235,14 +238,48 @@ import kotlin.math.sqrt
  * van de absolute tweede verschillen van de laatste ~2 uur ruwe metingen (robuust tegen echte
  * stijgingen), onder 2 mg/dL ruis geen extra demping, vanaf 4 mg/dL volledig. De drempels komen uit
  * één G7 en één CareSens en moeten met meer sensoren worden nagelopen. De poort geldt voor
- * inloop én uitloop. De tijdfactor blijft de bovengrens. Bij minder dan 8 bruikbare drietallen
- * (net begonnen of veel gaten) staat de poort open, dus het oude gedrag.
+ * inloop én uitloop. De tijdfactor bleef tot RONDE 295 de bovengrens — zie [smooth]'s kdoc voor
+ * waarom die eruit is.
+ *
+ * RONDE 295 (op verzoek — "ik wil het graag zo implementeren dat het effect van het in- en
+ * uitloopfilter wordt overgenomen door een soort van automatische regeling en de rest van de
+ * filtering... gelijk als het effect bij de fsl", naar aanleiding van de FSL3-ruisband uit RONDE
+ * 294) — [SmoothingStrength] is niet langer een vaste `qScale`, maar het MIDDEN van een band van 3
+ * buur-ankers in [QSCALE_ANCHORS] hieronder, zelfde opzet als `Libre3Filter.kt`'s
+ * `Libre3FilterStrength`/`computeAnchor` (zie die kdoc voor de wiskundige garantie dat de drie
+ * knoppen altijd precies één ankerstap uit elkaar blijven liggen, ongeacht de gemeten ruis).
+ *
+ * Bewust een APART, lager gekalibreerd drempelpaar ([noiseBandLowMgdl]/[noiseBandHighMgdl],
+ * 0,5/1,8 mg/dL) dan de bestaande ruispoort hierboven (2,0/4,0 mg/dL) — die laatste is met opzet zo
+ * gekozen dat een NORMALE sensor 'm met rust laat (gemeten mediane ruis op 14 dagen echte Dexcom
+ * G6-data: ~0,76 mg/dL, dus ver onder 2,0) en alleen bij een uitschieter aanslaat; gebruik je die
+ * ook voor deze nieuwe, continu zichtbare band, dan staat de knop vrijwel altijd op zijn loste rand
+ * en zie je 'm in de praktijk nooit bewegen. Met 0,5/1,8 zit diezelfde mediane ruis rond een kwart
+ * van de band (meestal aan de losse kant) en duwen pieken (p90 ~1,7, uitschieters tot 4,25) 'm
+ * richting de strakke rand — zichtbaar effect, net als bij Weak/Medium/Strong op de FSL3-kaart.
+ * (Voor CareSens Air is nog geen eigen datareeks gemeten — dezelfde drempels als voorlopig
+ * startpunt, net als de bestaande ruispoort hierboven al "nog te valideren" was voor meer sensoren.)
  */
-enum class SmoothingStrength(val qScale: Double, val displayLabel: String) {
-    WEAK(1.8, "Weak"),
-    MEDIUM(1.0, "Medium"),
-    STRONG(0.5, "Strong")
+enum class SmoothingStrength(
+    /** RONDE 295 — index in [QSCALE_ANCHORS] (0=losst/ULTRA_WEAK .. 4=strakst/ULTRA_STRONG) die
+     *  deze knop als MIDDEN van zijn band gebruikt — zie de enum-kdoc. Vervangt het vroegere eigen
+     *  vaste `qScale`-veld op deze enum zelf. */
+    val centerAnchorIndex: Int,
+    val displayLabel: String
+) {
+    WEAK(1, "Weak"),
+    MEDIUM(2, "Medium"),
+    STRONG(3, "Strong")
 }
+
+/**
+ * RONDE 295 — vijf ankers op een rij, van losst (0) naar strakst (4), voor de `qGlucose`/`qRate`-
+ * schaal. Ankers 1-3 zijn woordelijk de oude, vaste WEAK/MEDIUM/STRONG-waarden (1,8/1,0/0,5),
+ * ongewijzigd — een gebruiker bij "gemiddelde" ruis ziet dus hetzelfde gedrag als vóór deze ronde.
+ * Ankers 0 en 4 zijn nieuw, met dezelfde verhoudingen als tussen de bestaande drie (WEAK/MEDIUM
+ * ≈ ×1,8, MEDIUM/STRONG = ×2) doorgetrokken in dezelfde richting.
+ */
+private val QSCALE_ANCHORS = listOf(3.2, 1.8, 1.0, 0.5, 0.25)
 
 class KalmanSmoother {
 
@@ -291,11 +328,15 @@ class KalmanSmoother {
     private val breakInExtraRMgdlSq = 80.0     // extra meetruis-variantie (mg/dL²) bovenop de normale rEff.
     private val breakInThresholdBoost = 2.0    // onmiddellijke-trigger-drempel wordt tot ×3 (1 + 2×1.0) hoger.
 
-    // ---- RONDE 239: ruispoort voor de inloop-/uitloop-demping — zie klasse-kdoc. ----
+    // ---- RONDE 239: ruispoort voor de verdachte-stijging/-daling-demping — zie klasse-kdoc. ----
     private val noiseWindowSamples = 24        // ≈ 2 uur bij 5-minutentakt.
     private val noiseMinTriples = 8            // minder dan dit: geen betrouwbare schatting → poort volledig open.
     private val noiseGateLowMgdl = 2.0         // onder deze ruis (mg/dL, sd) geen extra demping.
     private val noiseGateHighMgdl = 4.0        // vanaf deze ruis de volle demping.
+    // ---- RONDE 295: apart, lager drempelpaar voor de continue Weak/Medium/Strong-band — zie
+    // SmoothingStrength's enum-kdoc voor waarom dit NIET hetzelfde paar als hierboven is. ----
+    private val noiseBandLowMgdl = 0.5
+    private val noiseBandHighMgdl = 1.8
     private val recentMeasurements = ArrayDeque<Pair<Long, Double>>()
 
     private fun rateDamp(dtMinutes: Double): Double = exp(-dtMinutes / rateDecayTauMinutes)
@@ -321,7 +362,8 @@ class KalmanSmoother {
         val wasOutlier: Boolean,
         /** RONDE 239 — gemeten ruis (sd, mg/dL) over de laatste ~2 uur; NaN = nog te weinig metingen. */
         val noiseMgdl: Double = Double.NaN,
-        /** RONDE 239 — ruispoort 0..1 waarmee de inloop-/uitloop-demping is vermenigvuldigd. */
+        /** RONDE 239/295 — ruispoort 0..1 die de verdachte-stijging/-daling-demping aanstuurt
+         *  (sinds RONDE 295 de ENIGE aanjager, geen tijdcomponent meer — zie [smooth]'s kdoc). */
         val noiseGate: Double = 1.0
     )
 
@@ -365,38 +407,48 @@ class KalmanSmoother {
     }
 
     /**
+     * RONDE 295 — vertaalt [noiseMgdl] (of `NaN`, nog te weinig geschiedenis) naar een continu punt
+     * tussen twee buur-ankers in [QSCALE_ANCHORS], gecentreerd op [strength]'s eigen anker (zie de
+     * enum-kdoc) — letterlijk dezelfde opzet als `Libre3Filter.kt`'s `computeAnchor`, zie die kdoc
+     * voor de wiskundige garantie dat Weak/Medium/Strong altijd precies één ankerstap uit elkaar
+     * blijven liggen, ongeacht de gemeten ruis. `NaN` wordt behandeld als "veronderstel voorzichtig
+     * ruizig" (score 1.0, het strakke randje) totdat er genoeg geschiedenis is.
+     */
+    private fun computeQScale(strength: SmoothingStrength, noiseMgdl: Double): Double {
+        val score = if (noiseMgdl.isNaN()) {
+            1.0
+        } else {
+            ((noiseMgdl - noiseBandLowMgdl) / (noiseBandHighMgdl - noiseBandLowMgdl)).coerceIn(0.0, 1.0)
+        }
+        val position = strength.centerAnchorIndex + (2.0 * score - 1.0)
+        val lo = floor(position).toInt().coerceIn(0, QSCALE_ANCHORS.size - 1)
+        val hi = (lo + 1).coerceAtMost(QSCALE_ANCHORS.size - 1)
+        val frac = (position - lo).coerceIn(0.0, 1.0)
+        return QSCALE_ANCHORS[lo] + (QSCALE_ANCHORS[hi] - QSCALE_ANCHORS[lo]) * frac
+    }
+
+    /**
      * @param measurementMgdl de GEKALIBREERDE waarde (zie klasse-kdoc voor de
      *        "eerst kalibratie, dan smoothing"-volgorde) van deze meting.
-     * @param breakInDecayFactor RONDE 111 — 0.0 (standaard, geen extra
-     *        demping) tot 1.0 (net-nieuwe sensor, volle inloop-demping).
-     *        Wordt BUITEN deze klasse berekend (BleConnectionService.kt, uit
-     *        de sensor-startsleutel + de ingestelde duur — zie klasse-kdoc)
-     *        zodat deze klasse zelf geen kennis van instellingen/klok nodig
-     *        heeft. Van invloed op stijgingen en verdachte dalingen (zie
-     *        klasse-kdoc's RONDE-125-paragraaf).
-     * @param breakOutDecayFactor RONDE 125 — zelfde schaal/betekenis als
-     *        [breakInDecayFactor] (0.0..1.0), maar dan voor de UITLOOP-
-     *        demping richting een geschat einde van de sensor-looptijd.
-     *        Wordt eveneens BUITEN deze klasse berekend
-     *        (BleConnectionService.kt's `computeBreakOutDecayFactor()`) en
-     *        met [breakInDecayFactor] gecombineerd tot één `edgeStrength`
-     *        (zie klasse-kdoc) — beide delen dezelfde constantes en dezelfde
-     *        stijging-plus-verdachte-daling-logica.
-     * @param strength RONDE 114 — schaalt [qGlucose]/[qRate] (zie
-     *        [SmoothingStrength]'s kdoc voor waarom Q i.p.v. R). Default
-     *        [SmoothingStrength.MEDIUM] (schaal ×1.0) — exact het bestaande,
-     *        ongewijzigde gedrag van vóór deze ronde, zodat een aanroeper die
-     *        dit argument niet meegeeft geen enkele gedragswijziging ziet.
+     * @param strength RONDE 114/295 — kiest het MIDDEN van een ruis-gestuurde band voor
+     *        [qGlucose]/[qRate] (zie [SmoothingStrength]'s enum-kdoc) — de daadwerkelijke schaal
+     *        voor DEZE meting wordt hieronder bepaald door [computeQScale], op basis van de net
+     *        gemeten ruis. Default [SmoothingStrength.MEDIUM].
+     *
+     * RONDE 295 — de vroegere `breakInDecayFactor`/`breakOutDecayFactor`-parameters (RONDE 111/125,
+     * BUITEN deze klasse berekend uit tijd-sinds-sensorstart/tijd-tot-geschat-einde) zijn VERVALLEN.
+     * Op verzoek: het tijdschema werkte alleen rond het begin/einde van een sessie, terwijl de
+     * onderliggende zorg ("een ruisgevoelige stijging mag geen SMB-beslissing triggeren") net zo
+     * goed MIDDEN in de looptijd geldt — bevestigd op 14 dagen echte Dexcom G6-data: de ruizigste
+     * momenten lagen willekeurig verspreid, niet rond een sensorwissel. `edgeStrength` (zie
+     * hieronder) is nu dus gewoon de bestaande RONDE-239-ruispoort zelf, zonder tijdfactor erbovenop
+     * — werkt daardoor de hele looptijd door i.p.v. alleen rond start/einde.
      */
     fun smooth(
         measurementMgdl: Double,
         timestampMs: Long,
-        breakInDecayFactor: Double = 0.0,
-        breakOutDecayFactor: Double = 0.0,
         strength: SmoothingStrength = SmoothingStrength.MEDIUM
     ): SmoothingOutput {
-        val effQGlucose = qGlucose * strength.qScale
-        val effQRate = qRate * strength.qScale
         recentMeasurements.addLast(timestampMs to measurementMgdl)
         while (recentMeasurements.size > noiseWindowSamples + 2) recentMeasurements.removeFirst()
         if (!initialized) {
@@ -434,6 +486,19 @@ class KalmanSmoother {
             rate *= rateDamp(dtMinutes)
         }
 
+        // RONDE 295 — ruis wordt hier ÉÉN keer gemeten en voor TWEE dingen hergebruikt: de schaal
+        // voor de Weak/Medium/Strong-band hieronder (eigen, lager drempelpaar, zie enum-kdoc) én
+        // de ongewijzigde RONDE-239-poort verderop (`edgeStrength`, eigen drempelpaar). `NaN` (nog
+        // te weinig geschiedenis) wordt voor de band behandeld als "veronderstel voorzichtig
+        // ruizig" (score 1.0, het strakke randje) — zelfde redenering als Libre3Filter.kt.
+        val noiseMgdl = estimateNoiseMgdl()
+        // RONDE 295 — `strengthQScale`, niet `qScale`: verderop in deze functie bestaat al een
+        // lokale `qScale` (RONDE 109, de trend-bevestigingsschaal voor de voorspelling) — dat is
+        // een ander getal met een ander doel, alleen de naam leek erop.
+        val strengthQScale = computeQScale(strength, noiseMgdl)
+        val effQGlucose = qGlucose * strengthQScale
+        val effQRate = qRate * strengthQScale
+
         val basePrediction = predict(dtMinutes, effQGlucose, effQRate)
 
         val innovationRaw = measurementMgdl - basePrediction.glucosePred
@@ -467,16 +532,16 @@ class KalmanSmoother {
         val fallingDeviation = normRaw < 0.0
         val suspiciousFallingDeviation = fallingDeviation && !(sign == -1 && qInflateAllowed)
         val edgeTriggered = risingDeviation || suspiciousFallingDeviation
-        // RONDE 125 — inloop- en uitloop-demping delen dezelfde sterkte-
-        // schaal: het maximum van beide (nooit opgeteld, ze horen bij
-        // niet-overlappende delen van de looptijd — zie klasse-kdoc).
-        // RONDE 239 — ruispoort: de tijdgebonden sterkte telt alleen mee voor zover de sensor
-        // ook echt ruisig is. Een schone sensor behoudt zo zijn snelheid, een ruisige krijgt de
-        // volle demping. Te weinig metingen voor een schatting → poort open (oude gedrag).
-        val noiseMgdl = estimateNoiseMgdl()
+        // RONDE 239 — ruispoort, nu de ENIGE aanjager van de verdachte-stijging/-daling-demping
+        // (zie [smooth]'s kdoc voor waarom de vroegere tijdcomponent — inloop-/uitloop-schema — is
+        // vervallen in RONDE 295). Een schone sensor behoudt zo zijn snelheid, een ruisige krijgt
+        // de volle demping, de HELE looptijd door. Te weinig metingen voor een schatting → poort
+        // open (oude gedrag). [noiseMgdl] is hierboven al berekend (hergebruikt voor de
+        // Weak/Medium/Strong-band) — deze poort gebruikt bewust een ANDER, hoger drempelpaar, zie
+        // SmoothingStrength's enum-kdoc.
         val noiseGate = if (noiseMgdl.isNaN()) 1.0
         else ((noiseMgdl - noiseGateLowMgdl) / (noiseGateHighMgdl - noiseGateLowMgdl)).coerceIn(0.0, 1.0)
-        val edgeStrength = (max(breakInDecayFactor, breakOutDecayFactor) * noiseGate).coerceIn(0.0, 1.0)
+        val edgeStrength = noiseGate
 
         // RONDE 109 — onmiddellijke trigger: één enkele meting die al meer
         // dan [immediateTriggerThreshold] afwijkt hoeft niet op de 2-van-3-

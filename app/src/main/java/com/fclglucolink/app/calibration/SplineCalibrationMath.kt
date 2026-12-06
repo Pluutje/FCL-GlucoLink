@@ -128,8 +128,8 @@ fun fitSplineCalibration(entries: List<CalibrationEntry>, now: Long): SplineFitR
 
     val low = entries.filter { it.sensorMgdlAtPairing <= SPLINE_SPLIT_MGDL }
     val high = entries.filter { it.sensorMgdlAtPairing > SPLINE_SPLIT_MGDL }
-    val lowLine = fitSegmentLine(low, linear, now)
-    val highLine = fitSegmentLine(high, linear, now)
+    val lowLine = fitSegmentLine(low, entries, linear, now)
+    val highLine = fitSegmentLine(high, entries, linear, now)
 
     val cxLow = SPLINE_SPLIT_MGDL - TRANSITION_HALF_WIDTH_MGDL
     val cxHigh = SPLINE_SPLIT_MGDL + TRANSITION_HALF_WIDTH_MGDL
@@ -170,14 +170,19 @@ private data class SegmentLine(
         linear.slope * x + linear.offset + offset + slopeDeviation * (x - centerX)
 }
 
-private fun fitSegmentLine(segment: List<CalibrationEntry>, linear: CalibrationFit, now: Long): SegmentLine {
+private fun fitSegmentLine(
+    segment: List<CalibrationEntry>,
+    allEntries: List<CalibrationEntry>,
+    linear: CalibrationFit,
+    now: Long
+): SegmentLine {
     if (segment.isEmpty()) return SegmentLine(0.0, 0.0, SPLINE_SPLIT_MGDL)
 
     var sumW = 0.0
     var sumWX = 0.0
     var sumWR = 0.0
     for (e in segment) {
-        val w = weightFor(e.timestampMs, now)
+        val w = effectiveWeight(e, allEntries, now)
         val r = e.fingerstickMgdl - (linear.slope * e.sensorMgdlAtPairing + linear.offset)
         sumW += w
         sumWX += w * e.sensorMgdlAtPairing
@@ -193,7 +198,7 @@ private fun fitSegmentLine(segment: List<CalibrationEntry>, linear: CalibrationF
     var sumXX = 0.0
     var sumXR = 0.0
     for (e in segment) {
-        val w = weightFor(e.timestampMs, now)
+        val w = effectiveWeight(e, allEntries, now)
         val dx = e.sensorMgdlAtPairing - centerX
         val r = e.fingerstickMgdl - (linear.slope * e.sensorMgdlAtPairing + linear.offset)
         sumXX += w * dx * dx

@@ -1,1 +1,0 @@
-Internal code cleanup and documentation improvements. No visible behavior changes.

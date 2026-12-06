@@ -194,31 +194,27 @@ fun AboutScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("FCLGlucoLink", style = MaterialTheme.typography.titleLarge)
+            // RONDE 294 (op verzoek: "die tekst kan gewoon helemaal weg als het release nr
+            // zichtbaar is... als hij weg is is die ook nooit meer verouderd") — de vaste
+            // omschrijvingstekst die hier stond (en al een tijd niet meer klopte: noemde geen
+            // CareSens Air/Dexcom G6/G7/Libre 3) is verwijderd. In plaats daarvan een direct
+            // leesbaar releasenummer (BuildConfig.RELEASE_NUMBER — hetzelfde nummer als de
+            // whatsnew-bestanden en de update-check, zie deze functie's `updateAvailable`
+            // hieronder) — dat kan nooit verouderen en maakt meteen zichtbaar of de versie-
+            // registratie klopt (zie het gesprek bij deze ronde: `releaseNumber` in
+            // build.gradle.kts was blijven staan op 262 terwijl GitHub al v263 had, waardoor de
+            // app zijn EIGEN, net gebouwde versie als "ouder" zag).
             Text(
-                tr(
-                    "A small, standalone app that bridges a CGM sensor to AAPS via " +
-                        "the xDrip broadcast intent — no dosing logic, no AAPS-plugin " +
-                        "integration, just the sensor connection.",
-                    "Een kleine, zelfstandige app die een CGM-sensor koppelt aan " +
-                        "AAPS via de xDrip-broadcast — geen doseerlogica, geen " +
-                        "AAPS-plugin-integratie, alleen de sensorverbinding."
-                ),
+                tr("Release", "Release") + " v${BuildConfig.RELEASE_NUMBER}",
                 style = MaterialTheme.typography.bodyMedium
             )
-            Text(
-                tr("Version", "Versie") + " ${BuildConfig.VERSION_NAME}",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            // 02/10/2026 (editor, RONDE 205, op verzoek) — zie
-            // build.gradle.kts' kdoc bij BUILD_TIME: versionName wordt
-            // bewust alleen op expliciet verzoek gebumpt, dus tijdens een
-            // reeks snelle testrondes kan dezelfde versietekst dagenlang
-            // ongewijzigd blijven staan terwijl de onderliggende code wél
-            // verandert. BUILD_TIME is automatisch gevuld op het moment
-            // van bouwen (nooit handmatig bij te werken, dus nooit
-            // "vergeten") en geeft zo altijd een uniek, controleerbaar
-            // moment — kleiner/secundair getoond, de versieregel blijft
-            // het primaire label.
+            // RONDE 294 (op verzoek: "die vaste versie 0.10.60-juggluco moet weg die slaat toch
+            // nergens op") — de losse "Versie ${BuildConfig.VERSION_NAME}"-regel die hier stond is
+            // verwijderd: Android's versionName/versionCode blijven bewust vast (RONDE 240-beleid,
+            // zie build.gradle.kts), dus die tekst veranderde toch nooit mee met een release en was
+            // voor de gebruiker zonder betekenis naast de regel hierboven. BuildConfig.VERSION_NAME
+            // zelf blijft gewoon bestaan (Android heeft het nodig), 'm wordt alleen niet meer op dit
+            // scherm getoond.
             Text(
                 tr("Built", "Gebouwd op") + " ${BuildConfig.BUILD_TIME}",
                 style = MaterialTheme.typography.bodySmall,

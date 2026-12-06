@@ -109,20 +109,9 @@ class AppSettings(private val context: Context) {
 
         // 16/08/2026 (editor, RONDE 111) — instelbare filtering die de eerste
         // 2 dagen iets heftiger filtert en dan langzaam afbouwt, naar
-        // aanleiding van community-meldingen dat CareSens Air de eerste
-        // dag(en) "springerig" kan zijn en AAPS/FCLvNext daardoor onterecht
-        // kan reageren op ruisgevoelige STIJGINGEN. App-breed, geen per-slot
-        // (net als SMOOTHING_ENABLED zelf): één instelling die voor elke
-        // sensor in elk slot geldt, niet per sensortype — in principe heeft
-        // elke sensor er last van. Hangt bewust ONDER smoothing
-        // (alleen relevant als smoothing zelf aan staat) — zie
-        // smoothing/KalmanSmoother.kt's klasse-kdoc voor het volledige
-        // mechanisme en de doorgerekende afweging.
-        val SMOOTHING_BREAK_IN_FILTER_ENABLED = booleanPreferencesKey("smoothing_breakin_filter_enabled")
-
-        // Duur in uren totdat de extra inloop-demping (nagenoeg) volledig is
-        // afgebouwd — exponentieel, τ = deze waarde / 5 (zie KalmanSmoother.kt).
-        val SMOOTHING_BREAK_IN_FILTER_DURATION_HOURS = doublePreferencesKey("smoothing_breakin_filter_duration_hours")
+        // RONDE 295 — SMOOTHING_BREAK_IN_FILTER_ENABLED/DURATION_HOURS (het algemene, vaste
+        // tijdschema voor inloopdemping, RONDE 111) stonden hier — verwijderd: zie
+        // smoothing/KalmanSmoother.kt's smooth()-kdoc voor de ruis-gestuurde vervanging.
 
         // 18/08/2026 (editor, RONDE 113) — losse, app-brede (niet per-slot)
         // aan/uit-toggle om gefilterde data op het hoofdscherm te tonen: de
@@ -134,22 +123,8 @@ class AppSettings(private val context: Context) {
         // oude raw-indicator in BgRingDisplay).
         val SMOOTHING_SHOW_PIPELINE_ON_MAIN_SCREEN = booleanPreferencesKey("smoothing_show_pipeline_on_main_screen")
 
-        // 24/08/2026 (editor, RONDE 125) — een break-out filter, het
-        // spiegelbeeld van het break-in filter, na meldingen dat CareSens
-        // Air-sensoren de laatste dagen van hun looptijd weer instabiel
-        // worden. Spiegelbeeld van SMOOTHING_BREAK_IN_FILTER_*
-        // hierboven, app-breed net als die twee. Zie
-        // BleConnectionService.kt's computeBreakOutDecayFactor() voor hoe de
-        // "einde van de looptijd"-schatting per sensortype bepaald wordt en
-        // smoothing/KalmanSmoother.kt's klasse-kdoc voor het volledige,
-        // gedeelde demp-mechanisme.
-        val SMOOTHING_BREAK_OUT_FILTER_ENABLED = booleanPreferencesKey("smoothing_breakout_filter_enabled")
-
-        // Duur in uren VOOR het geschatte einde waarop de extra uitloop-
-        // demping begint op te bouwen — zelfde exponentiële opbouw als
-        // SMOOTHING_BREAK_IN_FILTER_DURATION_HOURS, alleen in de tijd
-        // omgekeerd. UI-max 96u (SettingsScreen.kt).
-        val SMOOTHING_BREAK_OUT_FILTER_DURATION_HOURS = doublePreferencesKey("smoothing_breakout_filter_duration_hours")
+        // RONDE 295 — SMOOTHING_BREAK_OUT_FILTER_ENABLED/DURATION_HOURS (RONDE 125) stonden hier —
+        // verwijderd, zelfde reden als break-in hierboven.
 
         // RONDE 260 (TEST) — own filter for the 1-minute Libre 3 readings, see
         // smoothing/Libre3Filter.kt. Independent of the general smoothing switch above.
@@ -159,16 +134,10 @@ class AppSettings(private val context: Context) {
         // enum-keuze, zie smoothing/Libre3Filter.kt's Libre3FilterStrength.
         val LIBRE3_FILTER_STRENGTH = stringPreferencesKey("libre3_filter_strength")
 
-        // RONDE 283 (op verzoek: "daarnaast moet ook op deze kaart een eigen inloop en uitloop
-        // filter instelbaar zijn") — eigen, Libre3-specifieke inloop-/uitloopdemping, losse
-        // instellingen van de algemene SMOOTHING_BREAK_IN/OUT_FILTER_* hierboven (de Libre3-tak van
-        // applySmoothingIfEnabled() in BleConnectionService.kt gebruikt de algemene nooit, zie die
-        // functie's kdoc), zodat de FSL3-kaart zelfstandig blijft. Zelfde opzet/standaardwaarden
-        // (uit, 24u/48u) als het algemene paar.
-        val LIBRE3_FILTER_BREAK_IN_ENABLED = booleanPreferencesKey("libre3_filter_breakin_enabled")
-        val LIBRE3_FILTER_BREAK_IN_DURATION_HOURS = doublePreferencesKey("libre3_filter_breakin_duration_hours")
-        val LIBRE3_FILTER_BREAK_OUT_ENABLED = booleanPreferencesKey("libre3_filter_breakout_enabled")
-        val LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS = doublePreferencesKey("libre3_filter_breakout_duration_hours")
+        // RONDE 283's LIBRE3_FILTER_BREAK_IN/OUT_ENABLED/DURATION_HOURS-sleutels (eigen, vaste-
+        // tijdschema-gebaseerde inloop-/uitloopdemping voor Libre3) stonden hier — verwijderd in
+        // RONDE 294, zie AppSettings.kt's kdoc verderop bij de vroegere libre3BreakIn/Out-functies
+        // voor de reden.
 
         // RONDE 269 (Task A fase 2/4) — LibreView-koppeling, zie de "FreeStyle Libre 3"-kaart in
         // Libre3StatusScreen.kt. App-breed (één LibreView-account), niet per slot — vandaar geen
@@ -613,32 +582,10 @@ class AppSettings(private val context: Context) {
     private fun parseSmoothingStrength(raw: String?): SmoothingStrength =
         runCatching { raw?.let { SmoothingStrength.valueOf(it) } }.getOrNull() ?: SmoothingStrength.MEDIUM
 
-    /** RONDE 111 — zie [Keys.SMOOTHING_BREAK_IN_FILTER_ENABLED]'s kdoc.
-     *  Default UIT: een gedragswijziging voor bestaande gebruikers moet
-     *  bewust aangezet worden, net als smoothing zelf. */
-    val breakInFilterEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.SMOOTHING_BREAK_IN_FILTER_ENABLED] ?: false
-    }
-
-    suspend fun setBreakInFilterEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[Keys.SMOOTHING_BREAK_IN_FILTER_ENABLED] = enabled }
-    }
-
-    suspend fun isBreakInFilterEnabledOnce(): Boolean =
-        context.dataStore.data.first()[Keys.SMOOTHING_BREAK_IN_FILTER_ENABLED] ?: false
-
-    /** RONDE 111 — default 24 uur: een instelling van 24 uur betekent dat
-     *  het filter na 24 uur volledig is uitgewerkt. */
-    val breakInFilterDurationHours: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.SMOOTHING_BREAK_IN_FILTER_DURATION_HOURS] ?: 24.0
-    }
-
-    suspend fun setBreakInFilterDurationHours(hours: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.SMOOTHING_BREAK_IN_FILTER_DURATION_HOURS] = hours }
-    }
-
-    suspend fun getBreakInFilterDurationHoursOnce(): Double =
-        context.dataStore.data.first()[Keys.SMOOTHING_BREAK_IN_FILTER_DURATION_HOURS] ?: 24.0
+    // RONDE 295 — breakInFilterEnabled/breakInFilterDurationHours (het algemene, vaste
+    // tijdschema voor inloopdemping) stonden hier — verwijderd: KalmanSmoother.kt's Weak/Medium/
+    // Strong-band en ruispoort (zie smooth()'s kdoc) vervangen dit volledig, continu, zonder
+    // instelling.
 
     /** RONDE 260 (TEST) — see [Keys.LIBRE3_FILTER_ENABLED]. Default ON: the filter only touches
      *  the Libre 3 test sensor, and the raw value stays visible next to the filtered one. */
@@ -667,52 +614,12 @@ class AppSettings(private val context: Context) {
     suspend fun getLibre3FilterStrengthOnce(): Libre3FilterStrength =
         parseLibre3FilterStrength(context.dataStore.data.first()[Keys.LIBRE3_FILTER_STRENGTH])
 
-    /** RONDE 283 — zie [Keys.LIBRE3_FILTER_BREAK_IN_ENABLED]'s kdoc. Default UIT, zelfde reden als
-     *  het algemene inloopfilter: een gedragswijziging moet bewust aangezet worden. */
-    val libre3BreakInFilterEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_BREAK_IN_ENABLED] ?: false
-    }
-
-    suspend fun setLibre3BreakInFilterEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_IN_ENABLED] = enabled }
-    }
-
-    suspend fun isLibre3BreakInFilterEnabledOnce(): Boolean =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_IN_ENABLED] ?: false
-
-    val libre3BreakInFilterDurationHours: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_BREAK_IN_DURATION_HOURS] ?: 24.0
-    }
-
-    suspend fun setLibre3BreakInFilterDurationHours(hours: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_IN_DURATION_HOURS] = hours }
-    }
-
-    suspend fun getLibre3BreakInFilterDurationHoursOnce(): Double =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_IN_DURATION_HOURS] ?: 24.0
-
-    /** RONDE 283 — zie [Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED]'s kdoc. Default UIT, zelfde reden. */
-    val libre3BreakOutFilterEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED] ?: false
-    }
-
-    suspend fun setLibre3BreakOutFilterEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED] = enabled }
-    }
-
-    suspend fun isLibre3BreakOutFilterEnabledOnce(): Boolean =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_OUT_ENABLED] ?: false
-
-    val libre3BreakOutFilterDurationHours: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS] ?: 48.0
-    }
-
-    suspend fun setLibre3BreakOutFilterDurationHours(hours: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS] = hours }
-    }
-
-    suspend fun getLibre3BreakOutFilterDurationHoursOnce(): Double =
-        context.dataStore.data.first()[Keys.LIBRE3_FILTER_BREAK_OUT_DURATION_HOURS] ?: 48.0
+    // RONDE 294 — de RONDE-283-instellingen libre3BreakInFilterEnabled/DurationHours en
+    // libre3BreakOutFilterEnabled/DurationHours (en hun Keys) stonden hier — verwijderd op
+    // verzoek: Libre3Filter.kt's nieuwe, ruis-gestuurde band maakt een los, tijdschema-gebaseerd
+    // inloop-/uitloopfilter voor Libre3 overbodig (zie Libre3Filter.kt's klasse-kdoc). De
+    // bijbehorende DataStore-sleutels blijven ongebruikt in oude backups staan, net zoals bij elke
+    // andere verwijderde instelling — geen migratie nodig voor DataStore-preferences.
 
     // ============================================================
     // RONDE 269 (Task A fase 2/4) — LibreView-koppeling + presoak-herinnering
@@ -968,32 +875,9 @@ class AppSettings(private val context: Context) {
         }
     }
 
-    /** RONDE 125 — zie [Keys.SMOOTHING_BREAK_OUT_FILTER_ENABLED]'s kdoc.
-     *  Default UIT, zelfde reden als break-in: een gedragswijziging voor
-     *  bestaande gebruikers moet bewust aangezet worden. */
-    val breakOutFilterEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.SMOOTHING_BREAK_OUT_FILTER_ENABLED] ?: false
-    }
-
-    suspend fun setBreakOutFilterEnabled(enabled: Boolean) {
-        context.dataStore.edit { prefs -> prefs[Keys.SMOOTHING_BREAK_OUT_FILTER_ENABLED] = enabled }
-    }
-
-    suspend fun isBreakOutFilterEnabledOnce(): Boolean =
-        context.dataStore.data.first()[Keys.SMOOTHING_BREAK_OUT_FILTER_ENABLED] ?: false
-
-    /** RONDE 125 — default 48 uur, een middenwaarde binnen de 0-96u-range
-     *  die in het gesprek als max genoemd werd. */
-    val breakOutFilterDurationHours: Flow<Double> = context.dataStore.data.map { prefs ->
-        prefs[Keys.SMOOTHING_BREAK_OUT_FILTER_DURATION_HOURS] ?: 48.0
-    }
-
-    suspend fun setBreakOutFilterDurationHours(hours: Double) {
-        context.dataStore.edit { prefs -> prefs[Keys.SMOOTHING_BREAK_OUT_FILTER_DURATION_HOURS] = hours }
-    }
-
-    suspend fun getBreakOutFilterDurationHoursOnce(): Double =
-        context.dataStore.data.first()[Keys.SMOOTHING_BREAK_OUT_FILTER_DURATION_HOURS] ?: 48.0
+    // RONDE 295 — breakOutFilterEnabled/breakOutFilterDurationHours (het algemene, vaste
+    // tijdschema voor uitloopdemping) stonden hier — verwijderd, zelfde reden als break-in
+    // hierboven.
 
     /** RONDE 113 — zie [Keys.SMOOTHING_SHOW_PIPELINE_ON_MAIN_SCREEN]'s kdoc.
      *  Default UIT: net als de andere smoothing-gerelateerde togglegs hierboven
@@ -1654,16 +1538,24 @@ class AppSettings(private val context: Context) {
      *  transmitter zelf gerapporteerde `typicalSensorDays` niet te
      *  vertrouwen (zie DexcomG6TransmitterType's kdoc — kan tot 60 dagen
      *  melden terwijl gebruikers in de praktijk 14-20+ dagen ervaren).
-     *  Voor de uitloop-demping (computeBreakOutDecayFactor in
-     *  BleConnectionService.kt) gebruiken we voor dat geval daarom deze
-     *  PER-SLOT, door de gebruiker zelf ingestelde verwachte looptijd i.p.v.
-     *  het transmitter-getal. Bewust per slot (niet app-breed, in
-     *  tegenstelling tot de break-out-instellingen hierboven): dit is een
-     *  eigenschap van DIT specifieke fysieke transmitter-exemplaar, geen
-     *  algemene voorkeur — zie DexcomG6StatusScreen.kt waar dit veld getoond
-     *  wordt (alleen zichtbaar als deze slot's transmitter als Anubis
-     *  herkend is). Default 14 dagen, het eigen praktijkgetal uit het
-     *  gesprek dat dit verzoek startte. */
+     *
+     *  RONDE 295 — werd ook gebruikt door de uitloop-demping
+     *  (computeBreakOutDecayFactor in BleConnectionService.kt); die functie
+     *  is verwijderd (zie KalmanSmoother.kt's smooth()-kdoc: de uitloop-
+     *  demping is nu puur ruis-gestuurd, kent geen "geschat einde" meer).
+     *  Dit veld bleef WEL nodig: DexcomG6Driver.kt gebruikt het nog als
+     *  terugval voor de eind-van-looptijd-agendaherinnering
+     *  (`SensorEndOfWearScheduler`) op het moment dat een nieuwe sensor
+     *  bevestigd start maar `typicalSensorDays` nog niet bekend is — dat is
+     *  dus NIET hetzelfde gebruik als de (verwijderde) smoothing-toepassing,
+     *  en moest daarom blijven staan.
+     *
+     *  Bewust per slot (niet app-breed): dit is een eigenschap van DIT
+     *  specifieke fysieke transmitter-exemplaar, geen algemene voorkeur —
+     *  zie DexcomG6StatusScreen.kt waar dit veld getoond wordt (alleen
+     *  zichtbaar als deze slot's transmitter als Anubis herkend is).
+     *  Default 14 dagen, het eigen praktijkgetal uit het gesprek dat dit
+     *  verzoek startte. */
     fun dexcomG6ExpectedLifespanDays(slot: SensorSlot): Flow<Int> = context.dataStore.data.map { prefs ->
         prefs[slotInt("dexcom_g6_expected_lifespan_days", slot)] ?: 14
     }

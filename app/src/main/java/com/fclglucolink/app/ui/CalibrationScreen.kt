@@ -77,13 +77,16 @@ import com.fclglucolink.app.calibration.CalibrationFit
 import com.fclglucolink.app.calibration.CalibrationMode
 import com.fclglucolink.app.calibration.CalibrationStore
 import com.fclglucolink.app.calibration.FingerstickListEntry
+import com.fclglucolink.app.calibration.PendingCalibration
+import com.fclglucolink.app.calibration.PendingCalibrationQueue
 import com.fclglucolink.app.calibration.SplineFit
 import com.fclglucolink.app.calibration.evaluateNewCalibrationEntry
 import com.fclglucolink.app.calibration.fitLinearCalibration
 import com.fclglucolink.app.calibration.fitSplineCalibration
 import com.fclglucolink.app.calibration.selectUsableEntries
 import com.fclglucolink.app.calibration.AutoSkipReason
-import com.fclglucolink.app.calibration.weightFor
+import com.fclglucolink.app.calibration.effectiveWeight
+import com.fclglucolink.app.calibration.TIME_DECAY_FLOOR
 import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.data.GlucoseReadingStore
 import com.fclglucolink.app.sensor.SensorSlot
@@ -253,8 +256,11 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
     // 13/08/2026 (editor, RONDE 104) — mg/dL i.p.v. mmol/L (99 mg/dL ≈ het
     // oude default van 5,5 mmol/L), zie AddCalibrationDialog()'s kdoc.
     var addDialogInitialMgdl by remember { mutableStateOf(99.0) }
-    var addWarningText by remember { mutableStateOf<String?>(null) }
     var addErrorText by remember { mutableStateOf<String?>(null) }
+    // RONDE 292 (op verzoek: "ik wil de lijst kunnen sorteren op invoerdatum en op Bg waarde") —
+    // 0 = datum (nieuwste eerst, het oude vaste gedrag), 1 = BG-waarde (oplopend). Puur de
+    // weergave-volgorde van de "Automatisch"-lijst hieronder; raakt de fit/grafiek niet.
+    var sortByValue by rememberSaveable { mutableStateOf(false) }
 
     // Houd de selectie geldig — als de geselecteerde entry verwijderd is,
     // val terug op de meest recente (zelfde gedrag als AAPS's
@@ -306,7 +312,6 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                 // structureel niet meer voorkomen.
                 actions = {
                     IconButton(onClick = {
-                        addWarningText = null
                         addErrorText = null
                         // 06/08/2026 (editor, RONDE 47) — startpunt van de
                         // dialoog: de actuele ruwe sensorwaarde (mmol), of de
@@ -350,6 +355,16 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                 unit = displayUnit,
                 splineFailureReason = splineResult?.reason
             )
+
+            // RONDE 292 (BUGFIX, gevonden tijdens het bouwen van de vertraagde koppeling) —
+            // [addWarningText] werd sinds RONDE 189 wel gezet maar nergens getoond (de dialoog sluit
+            // meteen bij Accepted, dus er was geen zichtbare plek meer voor over). RONDE 292 loste dit
+            // eerst op met een banner die na 5 seconden vanzelf verdween — op verzoek ("was te snel
+            // weg om te lezen... ik denk dat de tekst moet blijven staan, of hij moet al in de lijst
+            // staan") vervangen door RONDE 293's permanente pending-rij in de "Automatisch"-lijst
+            // hieronder (zie [PendingCalibrationRow]) — die verdwijnt pas zodra de koppeling echt
+            // klaar is, niet na een vaste tijd, en staat (via [PendingCalibrationQueue.pendingFlowFor])
+            // vanzelf ook op de andere sensor's scherm als die kant nog bezig is.
 
             // 06/08/2026 (editor, RONDE 44, op verzoek om de grafiek iets
             // kleiner te maken zodat de lijst met waarden eronder iets groter
@@ -400,11 +415,51 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                     modifier = Modifier.weight(1f)
                 )
             } else {
+            // RONDE 292 — punten waarvan het (eventueel door redundantie versneld) tijdverval onder
+            // de vaste 10%-ondergrens is gezakt, worden hier niet meer getoond — optie (a): puur een
+            // weergavefilter, de rij blijft intact in de database en komt vanzelf terug zodra het
+            // gewicht weer boven de 10% zou komen (bv. als een nieuwer punt in hetzelfde gebied wordt
+            // uitgevinkt). Punten die nog gewoon op de normale 10%-ondergrens staan (oud maar niet
+            // overbodig) blijven zichtbaar — vandaar de kleine marge in de vergelijking hieronder.
+            val weightContext = remember(listEntries) {
+                listEntries.map { CalibrationEntry(it.id, it.timestampMs, it.fingerstickMgdl, it.sensorMgdlAtPairing) }
+            }
+            val visibleListEntries = remember(listEntries, weightContext, now, sortByValue) {
+                val visible = listEntries.filter { le ->
+                    val asEntry = weightContext.first { it.id == le.id }
+                    effectiveWeight(asEntry, weightContext, now) >= TIME_DECAY_FLOOR - 1e-9
+                }
+                if (sortByValue) visible.sortedBy { it.sensorMgdlAtPairing } else visible.sortedByDescending { it.timestampMs }
+            }
+            // RONDE 293 (op verzoek: "de tekst over een pending vingerprik moet blijven staan, of
+            // hij moet al in de lijst staan... bij beide sloten") — reactieve lijst van nog niet
+            // afgeronde vingerprikken die DEZE slot raken, als herkomst- óf als andere-kant. Blijft
+            // dus ook zichtbaar op dit scherm als de vingerprik op de ANDERE slot is ingevoerd maar
+            // hier nog op een koppelmoment wacht.
+            val pendingForSlot by remember(slot) { PendingCalibrationQueue.pendingFlowFor(slot) }
+                .collectAsState(initial = emptyList())
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !sortByValue,
+                    onClick = { sortByValue = false },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    label = { Text(tr("Date", "Datum")) }
+                )
+                SegmentedButton(
+                    selected = sortByValue,
+                    onClick = { sortByValue = true },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    label = { Text(tr("BG value", "BG-waarde")) }
+                )
+            }
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(listEntries.reversed(), key = { it.id }) { entry ->
+                items(pendingForSlot, key = { "pending-${it.id}" }) { pending ->
+                    PendingCalibrationRow(pending = pending, slot = slot, unit = displayUnit)
+                }
+                items(visibleListEntries, key = { it.id }) { entry ->
                     // 06/08/2026 (editor, RONDE 44, op verzoek om naast de
                     // stick- en sensorwaarde ook de gekalibreerde waarde in
                     // de lijst te tonen) — dezelfde
@@ -480,69 +535,55 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                     }.orEmpty()
                         .filter { it.timestampMs >= since }
                         .map { it.timestampMs to it.rawSensorMgdl }
-                    // 11/08/2026 (editor, RONDE 90 — gedeelde vingerprik-
-                    // database) — de op dit moment gelijktijdig actieve
-                    // ANDERE slot's sensortype + zijn ruwe sensorwaarde op
-                    // hetzelfde tijdstip, opportunistisch meegevangen zodat
-                    // deze vingerprik later ook voor DIE sensor aangevinkt
-                    // kan worden (zie CalibrationStore.kt's klasse-kdoc).
-                    // Bewust GEEN eigen delta/pairing-validatie hier — dat
-                    // blijft voorbehouden aan de herkomst-sensor
-                    // (evaluateNewCalibrationEntry hieronder); de andere
-                    // sensor is puur optioneel/aanvullend, de gebruiker vinkt
-                    // 'm zelf pas later expliciet aan.
+                    // 11/08/2026 (editor, RONDE 90 — gedeelde vingerprik-database), herzien RONDE 293
+                    // (op verzoek: "ik denk dat het beter is om... de waarde bij beide sensoren...
+                    // direct te koppelen") — de ANDERE, gelijktijdig actieve slot's sensortype wordt
+                    // hier nog opgezocht (nodig om straks te weten OF er een tweede sensor is), maar
+                    // zijn sensorwaarde wordt niet meer hier, opportunistisch, gegrepen. In plaats
+                    // daarvan loopt die kant voortaan door PRECIES dezelfde vertraagde koppeling als
+                    // de herkomst-sensor (zie [PendingCalibrationResolver]'s kdoc) — elke kant zijn
+                    // eigen cadans, eigen delta-poort, eigen eventuele doorschuif-poging.
                     val otherSlot = if (slot == SensorSlot.A) SensorSlot.B else SensorSlot.A
                     val otherSensorType = settings.selectedSensor(otherSlot).first()
-                    // 28/08/2026 (editor, RONDE 153, CRITIEKE FIX) — zelfde
-                    // reden als recentRaw hierboven, nu gescoped op
-                    // [otherSlot] i.p.v. [otherSensorType].
-                    val otherRecentRaw = otherSensorType?.let {
-                        readingStore.recentReadings(hours = 1, slot = otherSlot).first()
-                    }.orEmpty()
-                        .filter { it.timestampMs >= since }
-                        .maxByOrNull { it.timestampMs }
-                        ?.rawSensorMgdl
+                    // RONDE 292 (op verzoek: vertraagde koppeling i.p.v. direct aan de huidige
+                    // meting koppelen) — deze controle dient nu ALLEEN nog om vast te stellen of de
+                    // sensor recent genoeg iets heeft gestuurd om straks iets aan te kunnen koppelen
+                    // (anders is wachten zinloos). De eigenlijke delta-poort (BG veranderde op dat
+                    // moment te snel) wordt niet meer HIER getoetst — dat gebeurt pas bij het
+                    // daadwerkelijke koppelmoment, een paar minuten later, in
+                    // [PendingCalibrationResolver] (zie dat bestand's kdoc). Zo kan een vingerprik nu
+                    // ook tijdens een iets grotere stijging/daling ingevoerd worden: de poort wordt
+                    // pas toegepast op het LATERE, echte koppelmoment, niet op dit invoermoment.
                     val outcome = evaluateNewCalibrationEntry(
                         now = System.currentTimeMillis(),
                         recentRawReadings = recentRaw,
                         activeFit = splineFit?.linearFallback ?: linearFit
                     )
                     when (outcome) {
-                        is CalibrationEntryOutcome.Accepted -> {
+                        is CalibrationEntryOutcome.Accepted, is CalibrationEntryOutcome.RejectedDeltaTooHigh -> {
                             // 10/08/2026 (editor, RONDE 79) — geen sensor gekozen voor
                             // deze slot -> er is niets om aan te koppelen, negeer stil
                             // (kan in de praktijk niet gebeuren: dit scherm is alleen
                             // bereikbaar vanuit een tab met een actieve sensor).
                             sensorType?.let { type ->
-                                calibrationStore.add(
-                                    CalibrationEntry(
-                                        timestampMs = System.currentTimeMillis(),
-                                        fingerstickMgdl = fingerstickMgdl,
-                                        sensorMgdlAtPairing = outcome.sensorMgdlAtPairing
-                                    ),
+                                PendingCalibrationQueue.enqueue(
+                                    slot = slot,
+                                    createdAtMs = System.currentTimeMillis(),
+                                    fingerstickMgdl = fingerstickMgdl,
                                     sensorType = type,
-                                    otherSensorType = otherSensorType,
-                                    otherSensorMgdlAtPairing = otherRecentRaw
+                                    otherSlot = otherSensorType?.let { otherSlot },
+                                    otherSensorType = otherSensorType
                                 )
                             }
+                            // RONDE 293 — geen losse bevestigingstekst meer hier: de vingerprik
+                            // verschijnt meteen zelf als pending-rij in de "Automatisch"-lijst (zie
+                            // [PendingCalibrationRow]), op BEIDE sloten als er een tweede sensor is.
                             showAddDialog = false
-                            addWarningText = outcome.warningMmolPer5Min?.let {
-                                trNow(
-                                    "Added, but BG was changing quickly at the time (${formatRatePer5Min(it, displayUnit)}) — this point may be less reliable.",
-                                    "Toegevoegd, maar BG veranderde op dat moment snel (${formatRatePer5Min(it, displayUnit)}) — dit punt is mogelijk minder betrouwbaar."
-                                )
-                            }
                         }
                         CalibrationEntryOutcome.RejectedNoRecentReading -> {
                             addErrorText = trNow(
                                 "No sensor reading in the last 10 minutes to pair this with — try again once a fresh value has come in.",
                                 "Geen sensormeting in de laatste 10 minuten om dit aan te koppelen — probeer opnieuw zodra er een nieuwe waarde is binnengekomen."
-                            )
-                        }
-                        is CalibrationEntryOutcome.RejectedDeltaTooHigh -> {
-                            addErrorText = trNow(
-                                "BG is changing too quickly right now (${formatRatePer5Min(outcome.deltaMmolPer5Min, displayUnit)}, limit ${formatRatePer5Min(outcome.thresholdMmolPer5Min, displayUnit)}) — wait until it settles.",
-                                "BG verandert momenteel te snel (${formatRatePer5Min(outcome.deltaMmolPer5Min, displayUnit)}, limiet ${formatRatePer5Min(outcome.thresholdMmolPer5Min, displayUnit)}) — wacht tot het stabiliseert."
                             )
                         }
                     }
@@ -801,6 +842,59 @@ private fun CalibrationEntryRow(
 }
 
 /**
+ * RONDE 293 (op verzoek: "de tekst over een pending vingerprik moet blijven staan, of hij moet
+ * al in de lijst staan met een andere kleur en de tekst dat hij pending is. Hou zoudan denk ik
+ * gelijk bij beide slots moeten staan als pending") — toont een nog niet afgeronde vingerprik
+ * bovenaan de "Automatisch"-lijst, met een duidelijk afwijkende kleur (tertiaryContainer i.p.v.
+ * de normale surface/primaryContainer van [CalibrationEntryRow]) zolang [PendingCalibrationQueue]
+ * 'm nog vasthoudt. [slot] bepaalt alleen welke KANT ([pending].origin of [pending].other) van
+ * toepassing is op dit scherm — bij een tweede sensor staat dezelfde pending-vingerprik dus op
+ * beide sloten, elk met zijn eigen voortgang.
+ */
+@Composable
+private fun PendingCalibrationRow(pending: PendingCalibration, slot: SensorSlot, unit: GlucoseUnit) {
+    val timeFormat = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
+    val mySide = if (pending.origin.slot == slot) pending.origin else pending.other
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                timeFormat.format(Date(pending.createdAtMs)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            Text(
+                tr("Pending", "In behandeling") + " — stick ${pending.fingerstickMgdl.formatForDisplay(unit)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            Text(
+                if (mySide.shiftAttempted) {
+                    tr(
+                        "Waiting for a slightly later reading (BG changed too fast just now)",
+                        "Wacht op een iets latere meting (BG veranderde net te snel)"
+                    )
+                } else {
+                    tr(
+                        "Waiting a few minutes for a sensor reading to pair with",
+                        "Wacht een paar minuten op een sensormeting om aan te koppelen"
+                    )
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+        }
+    }
+}
+
+/**
  * 06/08/2026 (editor, RONDE 47, op verzoek om het invulscherm bij het
  * toevoegen van een calibratie alvast met de sensorwaarde voor te vullen,
  * met een plus/min-knop om die naar de vingerprikwaarde bij te stellen om
@@ -943,7 +1037,7 @@ private fun activeCalibratedMgdl(
  * Canvas te vullen, zodat de labels ruimte hebben; (b) de kleur van elk punt
  * (behalve het geselecteerde, dat blijft de volle accentkleur voor
  * vindbaarheid) is nu een lineaire menging tussen een "vers" en een "oud"
- * kleur, gestuurd door [now] via dezelfde `weightFor()` uit
+ * kleur, gestuurd door [now] via dezelfde `effectiveWeight()` uit
  * CalibrationMath.kt die de FIT zelf ook gebruikt om oudere punten minder
  * te laten meetellen — dus expliciet NIET genormaliseerd op de
  * min/max-leeftijd binnen de huidige puntenset (dat zou bij een groot gat
@@ -996,7 +1090,7 @@ private fun CalibrationScatterChart(
     // omlaag, wat de spreiding tussen bv. "2 uur oud" en "14 uur oud"
     // duidelijk zichtbaar maakt, terwijl de volgorde (en dus welk punt
     // uiteindelijk het meest vervaagd is) nog steeds zuiver op het echte
-    // tijd-vervalgewicht (weightFor(), absoluut t.o.v. `now`) gebaseerd
+    // tijd-vervalgewicht (effectiveWeight(), absoluut t.o.v. `now`) gebaseerd
     // blijft — zie de klasse-kdoc hierboven voor waarom dat NIET
     // genormaliseerd wordt op de min/max-leeftijd binnen de huidige set.
     val pointBaseColor = MaterialTheme.colorScheme.onSurface
@@ -1119,7 +1213,7 @@ private fun CalibrationScatterChart(
 
             // Scatterpunten — alle niet-geselecteerde punten delen dezelfde
             // basiskleur ([pointBaseColor]); alleen de TRANSPARANTIE
-            // verandert met het tijd-vervalgewicht (weightFor(), zie kdoc
+            // verandert met het tijd-vervalgewicht (effectiveWeight(), zie kdoc
             // hierboven), niet hun relatieve positie in de huidige lijst.
             // Het geselecteerde punt als laatste, zodat het bovenop ligt.
             // RONDE 245 — uitgevinkte en automatisch overgeslagen punten ook tonen, in grijs
@@ -1144,8 +1238,8 @@ private fun CalibrationScatterChart(
                 val color = if (isSelected) {
                     selectedColor
                 } else {
-                    val weight = weightFor(entry.timestampMs, now)
-                    val normalized = ((weight - 0.10) / 0.90).coerceIn(0.0, 1.0)
+                    val weight = effectiveWeight(entry, entries, now)
+                    val normalized = (weight / 0.90).coerceIn(0.0, 1.0)
                     val alpha = (pointMinAlpha + (pointMaxAlpha - pointMinAlpha) * normalized).toFloat()
                     pointBaseColor.copy(alpha = alpha)
                 }

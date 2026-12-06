@@ -1,0 +1,7 @@
+Kalibratie: vingerprik wordt nu automatisch aan een iets latere meting gekoppeld, zichtbaar als "pending" in de lijst tot de koppeling klaar is.
+
+Filtering: Weak/Medium/Strong passen zich nu zelf aan op basis van gemeten ruis; het losse inloop-/uitloopfilter is daarmee vervallen.
+---EN---
+Calibration: a fingerstick now pairs automatically with a slightly later reading, shown as "pending" in the list until the pairing is done.
+
+Filtering: Weak/Medium/Strong now adjust themselves based on measured noise; the separate break-in/break-out filter is gone as a result.

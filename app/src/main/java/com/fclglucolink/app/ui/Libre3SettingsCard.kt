@@ -21,11 +21,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,12 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.sensor.libre3.Libre3LibreViewLogin
@@ -49,7 +45,6 @@ import com.fclglucolink.app.smoothing.Libre3FilterStrength
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 /**
  * ============================================================================
@@ -90,10 +85,6 @@ fun Libre3SettingsCard(settings: AppSettings, modifier: Modifier = Modifier) {
     val libreViewAccountId by settings.libre3LibreViewAccountId.collectAsState(initial = null)
     val libre3FilterEnabled by settings.libre3FilterEnabled.collectAsState(initial = false)
     val libre3FilterStrength by settings.libre3FilterStrength.collectAsState(initial = Libre3FilterStrength.MEDIUM)
-    val libre3BreakInEnabled by settings.libre3BreakInFilterEnabled.collectAsState(initial = false)
-    val libre3BreakInDurationHours by settings.libre3BreakInFilterDurationHours.collectAsState(initial = 24.0)
-    val libre3BreakOutEnabled by settings.libre3BreakOutFilterEnabled.collectAsState(initial = false)
-    val libre3BreakOutDurationHours by settings.libre3BreakOutFilterDurationHours.collectAsState(initial = 48.0)
     var expanded by remember { mutableStateOf(false) }
 
     // [tr] is @Composable (leest LocalAppLanguage.current) en kan dus niet rechtstreeks binnen
@@ -256,9 +247,15 @@ fun Libre3SettingsCard(settings: AppSettings, modifier: Modifier = Modifier) {
             // RONDE 283 (op verzoek: "ipv de schuiven er een 3 knoppen systeem moet komen met
             // weak/medium/strong") — vervangt de drie losse sliders (alpha/lead/max-lead) door
             // één Libre3FilterStrength-keuze, zelfde SegmentedButton-opzet als de algemene
-            // "Filtersterkte" in SettingsScreen.kt. Weak = bijna geen filtering (hoog alpha, de
-            // meeste lead), Strong = de sterkste filtering (rustigst/vlakst) — zie
-            // Libre3Filter.kt's kdoc bij de enum.
+            // "Filtersterkte" in SettingsScreen.kt.
+            //
+            // RONDE 294 (op verzoek: "een soort van zelflerend filter die op basis van de ruis van
+            // het afgelopen uur zijn eigen sterkte bijstelt... dan kan mogelijk de in- en uitloop
+            // filtering weg uit de instellingen") — de knop is niet langer een vaste stand, maar
+            // het MIDDEN van een band waarbinnen Libre3Filter.kt zelf schuift op basis van gemeten
+            // ruis (zie dat bestand's klasse-kdoc). De losse inloop-/uitloopschakelaars die hier
+            // stonden zijn VERVALLEN — dit mechanisme vervangt ze volledig en reageert bovendien op
+            // ruis die MIDDEN in de looptijd optreedt, niet alleen rond start/einde.
             val libre3Alpha = if (libre3FilterEnabled) 1.0f else 0.38f
 
             HorizontalDivider()
@@ -270,11 +267,18 @@ fun Libre3SettingsCard(settings: AppSettings, modifier: Modifier = Modifier) {
             )
             Text(
                 tr(
-                    "Weak = barely any filtering (follows the sensor closely). Strong = the " +
-                        "most filtering (calmest, flattest) — separate from the break-in/break-" +
-                        "out filters below.",
-                    "Weak = bijna geen filtering (volgt de sensor dicht). Strong = de meeste " +
-                        "filtering (rustigst, vlakst) — los van het inloop-/uitloopfilter hieronder."
+                    "Weak = barely any filtering (follows the sensor closely), Strong = the most " +
+                        "filtering (calmest, flattest). The filter automatically tightens a bit " +
+                        "around your choice when the sensor is noisy at the moment, and loosens a " +
+                        "bit when it is calm — so a quiet night may look a little weaker than this " +
+                        "button, and a noisy evening a little stronger, without ever switching to " +
+                        "a different button.",
+                    "Weak = bijna geen filtering (volgt de sensor dicht), Strong = de meeste " +
+                        "filtering (rustigst, vlakst). Het filter trekt zelf automatisch iets strakker " +
+                        "rond je keuze als de sensor op dat moment ruizig is, en iets losser als het " +
+                        "rustig is — een stille nacht kan er dus iets losser uitzien dan deze knop, " +
+                        "en een drukke avond iets strakker, zonder ooit naar een andere knop over te " +
+                        "springen."
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary.copy(alpha = libre3Alpha)
@@ -290,115 +294,6 @@ fun Libre3SettingsCard(settings: AppSettings, modifier: Modifier = Modifier) {
                         Text(option.displayLabel)
                     }
                 }
-            }
-
-            // RONDE 283 (op verzoek: "daarnaast moet denk ik ook op deze kaart een eigen inloop en
-            // uitloop filter instelbaar zijn. De uitleg van met name de in en uitloop kan
-            // verwijzen naar het algemene filter en kan heel beknopt") — eigen Libre3-instellingen
-            // (LIBRE3_FILTER_BREAK_IN/OUT_*), losgekoppeld van de algemene inloop-/uitloopkaart in
-            // Instellingen; uitleg hier bewust kort, verwijst naar die kaart voor het volledige
-            // mechanisme. Zie BleConnectionService.kt's computeLibre3BreakInDecayFactor/
-            // computeLibre3BreakOutDecayFactor voor hoe dit op alpha/lead inwerkt.
-            HorizontalDivider()
-            val libre3BreakInAlpha = if (libre3FilterEnabled) 1.0f else 0.38f
-            Text(
-                tr("Break-in filter", "Inloopfilter"),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3BreakInAlpha)
-            )
-            Text(
-                tr(
-                    "Extra damping right after a new sensor starts, same idea as the break-in " +
-                        "filter in Settings (see there for details).",
-                    "Extra demping vlak na het starten van een nieuwe sensor, zelfde idee als het " +
-                        "inloopfilter in Instellingen (zie daar voor de volledige uitleg)."
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary.copy(alpha = libre3BreakInAlpha)
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Switch(
-                    checked = libre3BreakInEnabled,
-                    enabled = libre3FilterEnabled,
-                    onCheckedChange = { enabled -> scope.launch { settings.setLibre3BreakInFilterEnabled(enabled) } }
-                )
-            }
-            val libre3BreakInDurationInteractive = libre3FilterEnabled && libre3BreakInEnabled
-            val libre3BreakInDurationAlpha = if (libre3BreakInDurationInteractive) 1.0f else 0.38f
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    tr("Duration", "Duur"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3BreakInDurationAlpha)
-                )
-                Text(
-                    "${libre3BreakInDurationHours.roundToInt()}h",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3BreakInDurationAlpha)
-                )
-            }
-            Slider(
-                value = libre3BreakInDurationHours.toFloat().coerceIn(1f, 72f),
-                onValueChange = { v -> scope.launch { settings.setLibre3BreakInFilterDurationHours(v.roundToInt().toDouble()) } },
-                valueRange = 1f..72f,
-                steps = 70,
-                enabled = libre3BreakInDurationInteractive
-            )
-
-            HorizontalDivider()
-            val libre3BreakOutAlpha = if (libre3FilterEnabled) 1.0f else 0.38f
-            Text(
-                tr("Break-out filter", "Uitloopfilter"),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3BreakOutAlpha)
-            )
-            Text(
-                tr(
-                    "Extra damping right before a sensor's end of life, mirrors the break-in " +
-                        "filter above — uses the exact end from the NFC activation when known, " +
-                        "see the break-out filter in Settings for the full idea.",
-                    "Extra demping vlak voor het einde van de looptijd, spiegelbeeld van het " +
-                        "inloopfilter hierboven — gebruikt het exacte einde uit de NFC-activering " +
-                        "als dat bekend is; zie het uitloopfilter in Instellingen voor de volledige " +
-                        "uitleg."
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary.copy(alpha = libre3BreakOutAlpha)
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Switch(
-                    checked = libre3BreakOutEnabled,
-                    enabled = libre3FilterEnabled,
-                    onCheckedChange = { enabled -> scope.launch { settings.setLibre3BreakOutFilterEnabled(enabled) } }
-                )
-            }
-            val libre3BreakOutDurationInteractive = libre3FilterEnabled && libre3BreakOutEnabled
-            val libre3BreakOutDurationAlpha = if (libre3BreakOutDurationInteractive) 1.0f else 0.38f
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    tr("Duration", "Duur"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3BreakOutDurationAlpha)
-                )
-                Text(
-                    "${libre3BreakOutDurationHours.roundToInt()}h",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = libre3BreakOutDurationAlpha)
-                )
-            }
-            // RONDE 283 — zelfde RTL-trucje als het algemene uitloopfilter in SettingsScreen.kt:
-            // alleen de Slider wordt gespiegeld, zodat "langer maken" ook visueel naar links trekt
-            // (duidelijke aanwijzing dat deze duur vanaf het EINDE terugtelt, niet vanaf de start).
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                Slider(
-                    value = libre3BreakOutDurationHours.toFloat().coerceIn(1f, 96f),
-                    onValueChange = { v -> scope.launch { settings.setLibre3BreakOutFilterDurationHours(v.roundToInt().toDouble()) } },
-                    valueRange = 1f..96f,
-                    steps = 94,
-                    enabled = libre3BreakOutDurationInteractive
-                )
             }
         }
     }

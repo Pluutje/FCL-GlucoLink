@@ -1,5 +1,6 @@
 package com.fclglucolink.app.calibration
 
+import kotlin.math.abs
 import kotlin.math.exp
 
 /**
@@ -61,13 +62,55 @@ data class CalibrationFit(
     val isApplicable: Boolean get() = slopeInRange && correctionInRange
 }
 
-/** Tijd-vervalgewicht (0..1] voor een entry met leeftijd `now - timestamp`. */
-internal fun weightFor(timestamp: Long, now: Long): Double {
+/** Vaste ondergrens van het tijdverval: een oud, nog-relevant punt weegt nooit minder dan dit. */
+const val TIME_DECAY_FLOOR = 0.10
+
+/** Puur tijd-vervalgewicht (0..1], zonder de ondergrens — intern gebruikt door [weightFor] en door
+ *  de redundantie-check in [effectiveWeight] hieronder. */
+private fun rawTimeWeight(timestamp: Long, now: Long): Double {
     if (timestamp >= now) return 1.0
     val tauMs = TIME_DECAY_TAU_DAYS * 24L * 60L * 60L * 1000L
-    // Minimumgewicht 0.10: oude punten wegen minder maar vallen nooit
-    // volledig weg.
-    return exp(-(now - timestamp) / tauMs.toDouble()).coerceAtLeast(0.10)
+    return exp(-(now - timestamp) / tauMs.toDouble())
+}
+
+/** Tijd-vervalgewicht (0..1] voor een entry met leeftijd `now - timestamp`, met de vaste
+ *  [TIME_DECAY_FLOOR]-ondergrens — oude punten wegen minder maar vallen nooit volledig weg. Dit is
+ *  het gedrag van vóór RONDE 292; [effectiveWeight] hieronder is de nieuwe, aanbevolen ingang. */
+internal fun weightFor(timestamp: Long, now: Long): Double =
+    rawTimeWeight(timestamp, now).coerceAtLeast(TIME_DECAY_FLOOR)
+
+/** Breedte (mg/dL) van "hetzelfde BG-gebied" voor de redundantie-check hieronder — ongeveer 1 mmol/L. */
+private const val REDUNDANCY_BAND_MGDL = 18.0
+
+/** Vanaf hoeveel strikt NIEUWERE punten in hetzelfde BG-gebied een oud punt als "overbodig" telt. */
+private const val REDUNDANCY_MIN_NEWER_POINTS = 2
+
+/**
+ * RONDE 292 (op verzoek: "het gewicht nooit nul... tenzij er in dat gebied al meerdere nieuwere
+ * waarden liggen") — [TIME_DECAY_TAU_DAYS] en de vaste [TIME_DECAY_FLOOR] blijven ONGEWIJZIGD, geen
+ * instelling. De enige aanpassing: de ondergrens geldt niet meer onvoorwaardelijk. Zodra een punt al
+ * op (of onder) de ondergrens zit, EN er liggen al minstens [REDUNDANCY_MIN_NEWER_POINTS] nieuwere
+ * punten binnen [REDUNDANCY_BAND_MGDL] van zijn eigen sensorwaarde (dus: dit BG-gebied is inmiddels
+ * door recentere metingen gedekt), dan mag het gewicht verder richting nul zakken (de kale
+ * [rawTimeWeight], zonder vloer) — anders blijft de bestaande vloer gewoon gelden. Een oud, uniek
+ * punt in een BG-gebied waar verder niets anders is, blijft dus altijd meetellen.
+ *
+ * [allEntries] is de volledige, voor deze berekening relevante set (zelfde lijst als waarmee de fit
+ * zelf gevoed wordt) — ook gebruikt door CalibrationScreen.kt om punten onder de 10% niet meer te
+ * tonen (optie (a): puur een weergavefilter, de rij blijft gewoon in de database staan).
+ */
+fun effectiveWeight(entry: CalibrationEntry, allEntries: List<CalibrationEntry>, now: Long): Double {
+    val floored = weightFor(entry.timestampMs, now)
+    if (floored > TIME_DECAY_FLOOR) return floored
+    val newerInSameRegion = allEntries.count {
+        it.id != entry.id &&
+            it.timestampMs > entry.timestampMs &&
+            abs(it.sensorMgdlAtPairing - entry.sensorMgdlAtPairing) <= REDUNDANCY_BAND_MGDL
+    }
+    if (newerInSameRegion >= REDUNDANCY_MIN_NEWER_POINTS) {
+        return rawTimeWeight(entry.timestampMs, now)
+    }
+    return floored
 }
 
 /**
@@ -83,7 +126,7 @@ fun fitLinearCalibration(entries: List<CalibrationEntry>, now: Long): Calibratio
         var sumW = 0.0
         var sumWDelta = 0.0
         for (e in entries) {
-            val w = weightFor(e.timestampMs, now)
+            val w = effectiveWeight(e, entries, now)
             sumW += w
             sumWDelta += w * (e.fingerstickMgdl - e.sensorMgdlAtPairing)
         }
@@ -97,7 +140,7 @@ fun fitLinearCalibration(entries: List<CalibrationEntry>, now: Long): Calibratio
     var sumWXX = 0.0
     var sumWXY = 0.0
     for (e in entries) {
-        val w = weightFor(e.timestampMs, now)
+        val w = effectiveWeight(e, entries, now)
         val x = e.sensorMgdlAtPairing
         val y = e.fingerstickMgdl
         sumW += w

@@ -25,6 +25,7 @@ import com.fclglucolink.app.alarm.AlarmType
 import com.fclglucolink.app.broadcast.WatchdripBridge
 import com.fclglucolink.app.broadcast.XDripBroadcaster
 import com.fclglucolink.app.calibration.CalibrationStore
+import com.fclglucolink.app.calibration.PendingCalibrationResolver
 import com.fclglucolink.app.calibration.computeCalibration
 import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.logging.DiagnosticFileLogger
@@ -38,7 +39,6 @@ import com.fclglucolink.app.sensor.SensorSlot
 import com.fclglucolink.app.sensor.SensorType
 import com.fclglucolink.app.sensor.simulator.PersistedSimulatorMode
 import com.fclglucolink.app.sensor.simulator.SimulatorControlBridge
-import com.fclglucolink.app.sensor.dexcomg6.DexcomG6TransmitterType
 import com.fclglucolink.app.sensor.simulator.readMmolValuesFromUri
 import com.fclglucolink.app.smoothing.KalmanSmoother
 import com.fclglucolink.app.smoothing.Libre3Filter
@@ -57,13 +57,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.fclglucolink.app.sensor.libre3.Libre3LibreViewUploader
 import com.fclglucolink.app.sensor.libre3.Libre3SlotRestartBridge
-import com.fclglucolink.app.sensor.libre3.Libre3StateStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.exp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * ============================================================================
@@ -892,6 +893,14 @@ class BleConnectionService : Service() {
                     // losse klok-lus.
                     if (sensorType == SensorType.JUGGLUCO_LIBRE3) {
                         libre3HandleFiveMinuteSnapshot(slot, runtime, smoothedReading)
+                    } else {
+                        // RONDE 292 — zie PendingCalibrationResolver.kt's kdoc: voor elke sensor
+                        // BEHALVE Libre3 is iedere binnenkomende meting hier zelf al op de cadans
+                        // (~5 min) die ook naar AAPS gaat, dus die kan direct als kandidaat voor een
+                        // eventueel wachtende vingerprik dienen. Libre3 loopt UITSLUITEND via de
+                        // 5-minuten-momentopname hierboven (zie die aanroep in het andere blok), nooit
+                        // via deze losse 1-minuut-meting.
+                        PendingCalibrationResolver.onNewReading(settings, calibrationStore, readingStore, slot, smoothedReading)
                     }
                     // RONDE 280/281 (Task A fase 3) — GEEN upload-poging meer hier per meting (dat
                     // zou de telefoon elke minuut even belasten, zie het batterijgesprek) — de lokale
@@ -1206,9 +1215,10 @@ class BleConnectionService : Service() {
      * (dit slot's eigen `runtime.smoother`) i.p.v. een enkel, service-breed
      * gedeeld filter — zie SlotRuntime's kdoc.
      *
-     * 16/08/2026 (editor, RONDE 111) — geeft nu ook een [breakInDecayFactor]
-     * mee aan de smoother, zie [computeBreakInDecayFactor]'s kdoc en
-     * KalmanSmoother.kt's klasse-kdoc voor het volledige mechanisme.
+     * 16/08/2026 (editor, RONDE 111, verouderd door RONDE 295) — gaf hier ooit ook een
+     * `breakInDecayFactor` mee aan de smoother, berekend door een inmiddels verwijderde
+     * `computeBreakInDecayFactor()`. Zie KalmanSmoother.kt's `smooth()`-kdoc voor het huidige,
+     * volledig ruis-gestuurde mechanisme (geen tijdschema meer).
      *
      * 18/08/2026 (editor, RONDE 113) — [GlucoseReading.calibratedMgdl] wordt
      * hier bewust NIET aangeraakt (net als `rawSensorMgdl` hierboven): dat
@@ -1283,6 +1293,13 @@ class BleConnectionService : Service() {
         runtime.libre3LastSampleBucket = bucket
         runtime.libre3LastSampleReading = candidate
 
+        // RONDE 292 (op verzoek: "de koppeling moet dus voor de fsl 1 minuut ook gewoon aan de
+        // naar aaps gezonden waarde komen") — een eventueel wachtende vingerprik voor deze slot
+        // krijgt hier zijn kandidaat-meting, NOOIT vanuit een losse 1-minuut-Libre3-meting: zo hangt
+        // de kalibratie aan dezelfde waarde die (als deze slot de AAPS-actieve slot is) ook
+        // daadwerkelijk naar AAPS gestuurd wordt.
+        PendingCalibrationResolver.onNewReading(settings, calibrationStore, readingStore, slot, candidate)
+
         if (settings.getAapsActiveSlotOnce() == slot) {
             val universalSourceCode = settings.isXdripUniversalSourceCodeEnabledOnce()
             XDripBroadcaster.broadcast(
@@ -1294,7 +1311,7 @@ class BleConnectionService : Service() {
             DiagnosticFileLogger.log(
                 "Libre3 5-minuten-poort (slot=$slot): momentopname gekozen EN naar AAPS verzonden — " +
                     "${candidate.glucoseMgdl} mg/dL, blok=$bucket, tijdstip=" +
-                    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(candidate.timestampMs))
+                    SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(candidate.timestampMs))
             )
         } else {
             DiagnosticFileLogger.log(
@@ -1365,196 +1382,58 @@ class BleConnectionService : Service() {
         if (sensorType == SensorType.JUGGLUCO_LIBRE3) {
             if (!settings.isLibre3FilterEnabledOnce()) return reading
             // RONDE 283 (op verzoek: "ipv de schuiven een 3 knoppen systeem met weak/medium/
-            // strong" + "een eigen inloop en uitloop filter instelbaar") — de knop levert de
-            // basis-alpha/lead/max-lead (Libre3FilterStrength), de inloop-/uitloop-demping
-            // hieronder trekt alpha/lead daar vandaan GELEIDELIJK (lerp, geen harde stap, zie
-            // CLAUDE.md's "gradual transitions"-regel) naar een zwaar gedempte stand toe, net als
-            // het algemene inloop-/uitloopfilter dat met de Kalman-sterkte doet — alleen werkt dit
-            // hier op de Libre3-eigen alpha/lead i.p.v. op KalmanSmoother's Q. Libre3 gebruikt
-            // bewust NOOIT de algemene SMOOTHING_BREAK_IN/OUT_FILTER_*-instellingen (zie de
-            // vroege return hierboven/hieronder in deze functie) — eigen instellingen op de FSL3-
-            // kaart zelf, zie Libre3SettingsCard.kt.
+            // strong") — de knop kiest nu het MIDDEN van een ruis-gestuurde band, zie
+            // Libre3Filter.kt's klasse-kdoc. Libre3 gebruikt bewust NOOIT de algemene
+            // SMOOTHING_BREAK_IN/OUT_FILTER_*-instellingen (zie de vroege return hierboven/
+            // hieronder in deze functie).
+            //
+            // RONDE 294 (op verzoek — "een soort van zelflerend filter... dan kan mogelijk de
+            // in- en uitloop filtering weg uit de instellingen") — de vaste-tijdschema-gebaseerde
+            // inloop-/uitloopdemping die hier stond (computeLibre3BreakInDecayFactor/
+            // computeLibre3BreakOutDecayFactor, nu verwijderd) is volledig vervangen: Libre3Filter
+            // meet zelf de ruis van het afgelopen uur en schuift daarmee binnen de gekozen band —
+            // reageert zo ook op ruis MIDDEN in de looptijd, niet alleen rond start/einde, en dempt
+            // nooit meer een kraakheldere sensor alleen omdat die toevallig net begonnen is.
             val strength = settings.getLibre3FilterStrengthOnce()
-            val dampFactor = maxOf(
-                computeLibre3BreakInDecayFactor(reading.timestampMs, slot),
-                computeLibre3BreakOutDecayFactor(reading.timestampMs, slot)
-            ).coerceIn(0.0, 1.0)
-            // Zwaarst gedempte stand tijdens volle inloop/uitloop: lage alpha (veel gladstrijken),
-            // geen lead (geen vooruitschuiven) — dezelfde richting als Libre3FilterStrength.STRONG,
-            // maar met een nog lagere vloer zodat er ook vanuit WEAK/MEDIUM echt iets te merken is.
-            val dampedAlpha = lerp(strength.alpha, 0.05, dampFactor)
-            val dampedLead = lerp(strength.leadMinutes, 0.0, dampFactor)
             val out = libre3Filter.filter(
                 rawMgdl = reading.glucoseMgdl,
                 timestampMs = reading.timestampMs,
-                alpha = dampedAlpha,
-                leadMinutes = dampedLead,
-                maxLeadMgdl = strength.maxLeadMgdl
+                strength = strength
             )
             return reading.copy(glucoseMgdl = out.glucoseMgdl)
         }
         if (!settings.isSmoothingEnabled()) return reading
-        val breakInDecayFactor = computeBreakInDecayFactor(reading.timestampMs, slot, sensorType)
-        val breakOutDecayFactor = computeBreakOutDecayFactor(reading.timestampMs, slot, sensorType)
+        // RONDE 295 (op verzoek — "het effect van het in- en uitloopfilter wordt overgenomen door
+        // een soort van automatische regeling en de rest van de filtering... gelijk als het effect
+        // bij de fsl") — computeBreakInDecayFactor/computeBreakOutDecayFactor (het vaste
+        // tijdschema, hieronder verwijderd) zijn vervallen: KalmanSmoother.kt meet de ruis nu zelf
+        // en gebruikt die zowel voor de Weak/Medium/Strong-band als voor de verdachte-stijging/
+        // -daling-demping, de hele looptijd door — zie KalmanSmoother.smooth()'s kdoc.
         val strength = settings.getSmoothingStrengthOnce()
-        val output = smoother.smooth(reading.glucoseMgdl, reading.timestampMs, breakInDecayFactor, breakOutDecayFactor, strength)
-        // RONDE 239 — zodat achteraf te zien is wat de ruispoort deed (alleen tijdens inloop/uitloop).
-        if (breakInDecayFactor > 0.01 || breakOutDecayFactor > 0.01) {
+        val output = smoother.smooth(reading.glucoseMgdl, reading.timestampMs, strength)
+        // RONDE 239/295 — zodat achteraf te zien is wat de ruispoort deed (nu de hele looptijd door,
+        // niet meer alleen tijdens inloop/uitloop).
+        if (output.noiseGate > 0.01) {
             DiagnosticFileLogger.log(
                 "Smoothing slot=$slot ruw=${"%.0f".format(reading.glucoseMgdl)} gefilterd=${"%.1f".format(output.glucoseMgdl)} " +
-                    "ruis=${"%.1f".format(output.noiseMgdl)} poort=${"%.2f".format(output.noiseGate)} " +
-                    "inloop=${"%.2f".format(breakInDecayFactor)} uitloop=${"%.2f".format(breakOutDecayFactor)} (RONDE 239)"
+                    "ruis=${"%.1f".format(output.noiseMgdl)} poort=${"%.2f".format(output.noiseGate)} (RONDE 295)"
             )
         }
         return reading.copy(glucoseMgdl = output.glucoseMgdl)
     }
 
-    /**
-     * 16/08/2026 (editor, RONDE 111) — berekent de sterkte (0..1) van
-     * KalmanSmoother.kt's inloop-demping op dit moment, voor deze slot.
-     * `0.0` (geen extra demping) als de instelling uitstaat of de duur op 0
-     * staat. Gebruikt bij voorkeur de sensortype-specifieke, al bestaande
-     * "sessie gestart op"-tijdstippen (CareSens Air/Dexcom G6 — die worden
-     * daadwerkelijk opnieuw gezet bij elke NIEUWE fysieke sensor, zie hun
-     * eigen aanroepsites in CareSensAirDriver.kt/DexcomG6Driver.kt), met
-     * [AppSettings.getOrInitSensorStartedAtMs] als vangnet voor sensortypes
-     * zonder eigen sessie-tracking (de simulator) — die generieke sleutel
-     * wordt alleen bij een sensor-TYPE-wissel gewist (zie
-     * `setSelectedSensor()`'s kdoc), dus voor eenzelfde type is 'ie voor dit
-     * doel minder precies, vandaar de voorkeur voor de type-specifieke
-     * waarde waar die bestaat.
-     *
-     * 22/08/2026 (editor, RONDE 122) — deze voorkeursvolgorde is nu
-     * gecentraliseerd in AppSettings.effectiveSensorSessionStartedAtMs()
-     * (ook gebruikt door applyCalibrationIfEnabled() hierboven, zie die
-     * functie's Ronde-122-kdoc voor de aanleiding) — deze functie roept 'm
-     * nu aan i.p.v. de logica hier zelf te dupliceren.
-     */
-    private suspend fun computeBreakInDecayFactor(nowMs: Long, slot: SensorSlot, sensorType: SensorType): Double {
-        if (!settings.isBreakInFilterEnabledOnce()) return 0.0
-        val durationHours = settings.getBreakInFilterDurationHoursOnce()
-        if (durationHours <= 0.0) return 0.0
+    // RONDE 295 — computeBreakInDecayFactor/computeBreakOutDecayFactor (het algemene, vaste
+    // tijdschema voor CareSens Air/Dexcom G6, RONDE 111/125) stonden hier — verwijderd op verzoek:
+    // volledig vervangen door KalmanSmoother.kt's eigen, continue ruismeting (zie smooth()'s kdoc).
+    // Met het verdwijnen van de tijd-tot-geschat-einde-berekening hier is ook
+    // AppSettings.dexcomG6ExpectedLifespanDays (de Anubis-G6 "verwachte looptijd"-instelling, die
+    // uitsluitend hiervoor bestond) overbodig geworden en elders in deze ronde verwijderd.
 
-        val startedAtMs = settings.effectiveSensorSessionStartedAtMs(slot, sensorType)
-
-        val hoursSinceStart = (nowMs - startedAtMs) / 3_600_000.0
-        if (hoursSinceStart < 0.0) return 1.0 // klok-scheefstand: veiligst aannemen dat de sensor net gestart is.
-
-        val tau = durationHours / 5.0 // zie KalmanSmoother.kt's klasse-kdoc: na "duur" nog ~0,7% over.
-        return exp(-hoursSinceStart / tau).coerceIn(0.0, 1.0)
-    }
-
-    /**
-     * 24/08/2026 (editor, RONDE 125, op verzoek voor een breakout-filter dat
-     * eigenlijk precies omgekeerd werkt t.o.v. de breakin-filter — na
-     * CareSens Air-meldingen dat sensoren de laatste dagen van hun looptijd
-     * weer instabiel worden) — spiegelbeeld van [computeBreakInDecayFactor]
-     * hierboven: in plaats van uren SINDS de start telt deze functie uren
-     * TOT een geschat EINDE van de sensor-looptijd, met dezelfde
-     * exponentiële opbouw (τ = duur/5) maar dan aflopend naar het einde toe
-     * i.p.v. aflopend vanaf het begin.
-     *
-     * De geschatte einddatum is bewust per sensortype anders bepaald, omdat
-     * er geen universeel betrouwbare bron voor "hoeveel dagen gaat deze
-     * sensor nog mee" bestaat:
-     * - CareSens Air: vaste 15 dagen na sessiestart — zelfde constante als
-     *   CareSensAirStatusScreen.kt's "End (est.)"-veld, voor consistentie
-     *   tussen wat de gebruiker ziet en wat hier gebruikt wordt.
-     * - Dexcom G6, Original-transmitter (fromTypicalSensorDays() == ORIGINAL
-     *   of nog onbekend maar wél een typicalSensorDays-waarde): gebruikt de
-     *   door de transmitter zelf gerapporteerde `typicalSensorDays` — voor
-     *   deze hardware is dat getal betrouwbaar (stock G6 rapporteert
-     *   consistent 10).
-     * - Dexcom G6, Anubis-transmitter: het transmitter-gerapporteerde getal
-     *   is voor DEZE hardware juist NIET te vertrouwen (kan tot 60 dagen
-     *   melden, zie DexcomG6TransmitterType's kdoc) — gebruikt in plaats
-     *   daarvan [AppSettings.dexcomG6ExpectedLifespanDays], een per-slot,
-     *   door de gebruiker zelf ingestelde verwachting (default 14 dagen).
-     * - Overige sensortypes (G7/ONE+, simulator): bewust nog buiten scope
-     *   dit ronde (deze ronde expliciet beperkt tot CareSens Air + G6),
-     *   geeft 0.0 terug (geen uitloop-demping) tot dat later uitgebreid
-     *   wordt.
-     *
-     * Als het typicalSensorDays-getal voor een G6 nog helemaal niet bekend
-     * is (nog geen VersionRequest2-antwoord binnengekomen), kan er nog geen
-     * zinnige einddatum bepaald worden — geeft dan ook 0.0 terug i.p.v. te
-     * gokken.
-     */
-    private suspend fun computeBreakOutDecayFactor(nowMs: Long, slot: SensorSlot, sensorType: SensorType): Double {
-        if (!settings.isBreakOutFilterEnabledOnce()) return 0.0
-        val durationHours = settings.getBreakOutFilterDurationHoursOnce()
-        if (durationHours <= 0.0) return 0.0
-
-        val startedAtMs = settings.effectiveSensorSessionStartedAtMs(slot, sensorType)
-        val expectedLifespanDays: Double = when (sensorType) {
-            SensorType.CARESENS_AIR -> 15.0
-            SensorType.DEXCOM_G6 -> {
-                val typicalSensorDays = settings.getDexcomG6TypicalSensorDaysOnce(slot) ?: return 0.0
-                when (DexcomG6TransmitterType.fromTypicalSensorDays(typicalSensorDays)) {
-                    DexcomG6TransmitterType.ANUBIS -> settings.getDexcomG6ExpectedLifespanDaysOnce(slot).toDouble()
-                    else -> typicalSensorDays.toDouble()
-                }
-            }
-            else -> return 0.0 // RONDE 125: G7/ONE+ en simulator bewust nog buiten scope.
-        }
-        val endAtMs = startedAtMs + (expectedLifespanDays * 24.0 * 3_600_000.0).toLong()
-
-        val hoursUntilEnd = (endAtMs - nowMs) / 3_600_000.0
-        if (hoursUntilEnd <= 0.0) return 1.0 // op of voorbij het geschatte einde: veiligst volle demping aannemen.
-
-        val tau = durationHours / 5.0
-        return exp(-hoursUntilEnd / tau).coerceIn(0.0, 1.0)
-    }
-
-    /** RONDE 283 — lineaire interpolatie, [a] bij t=0 naar [b] bij t=1. Gebruikt om alpha/lead
-     *  GELEIDELIJK (geen harde stap) naar de gedempte stand te trekken tijdens Libre3's eigen
-     *  inloop-/uitloopfilter, zie [applySmoothingIfEnabled]. */
-    private fun lerp(a: Double, b: Double, t: Double): Double = a + (b - a) * t
-
-    /**
-     * RONDE 283 — Libre3's EIGEN inloopdemping (los van [computeBreakInDecayFactor] hierboven, dat
-     * nooit voor Libre3 aangeroepen wordt). Zelfde exponentiële opbouw/afbouw (τ = duur/5) als het
-     * algemene filter, maar met de eigen LIBRE3_FILTER_BREAK_IN_*-instellingen van de FSL3-kaart
-     * (Libre3SettingsCard.kt) en [AppSettings.effectiveSensorSessionStartedAtMs] (kent Libre3's
-     * eigen sensorStartedAtMs al, zie die functie's `when`).
-     */
-    private suspend fun computeLibre3BreakInDecayFactor(nowMs: Long, slot: SensorSlot): Double {
-        if (!settings.isLibre3BreakInFilterEnabledOnce()) return 0.0
-        val durationHours = settings.getLibre3BreakInFilterDurationHoursOnce()
-        if (durationHours <= 0.0) return 0.0
-
-        val startedAtMs = settings.effectiveSensorSessionStartedAtMs(slot, SensorType.JUGGLUCO_LIBRE3)
-        val hoursSinceStart = (nowMs - startedAtMs) / 3_600_000.0
-        if (hoursSinceStart < 0.0) return 1.0 // klok-scheefstand: veiligst aannemen dat de sensor net gestart is.
-
-        val tau = durationHours / 5.0
-        return exp(-hoursSinceStart / tau).coerceIn(0.0, 1.0)
-    }
-
-    /**
-     * RONDE 283 — spiegelbeeld van [computeLibre3BreakInDecayFactor] hierboven, met de eigen
-     * LIBRE3_FILTER_BREAK_OUT_*-instellingen. Anders dan [computeBreakOutDecayFactor] (dat voor
-     * CareSens Air/G6 met een SCHATTING van het einde moet werken) kent Libre3 het echte einde van
-     * de looptijd al exact uit de NFC-activering (`Libre3State.officialEndMs`, zie
-     * Libre3Activation.kt/Libre3StatusScreen.kt's performActivation()) — gebruikt die waarde als
-     * ze er is, en valt alleen terug op een schatting (14 dagen vanaf sensorStartMs) voor een
-     * sensor die vóór RONDE 263 geactiveerd is en dus nog geen officialEndMs heeft opgeslagen.
-     */
-    private suspend fun computeLibre3BreakOutDecayFactor(nowMs: Long, slot: SensorSlot): Double {
-        if (!settings.isLibre3BreakOutFilterEnabledOnce()) return 0.0
-        val durationHours = settings.getLibre3BreakOutFilterDurationHoursOnce()
-        if (durationHours <= 0.0) return 0.0
-
-        val state = Libre3StateStore.load(this, slot) ?: return 0.0
-        val fourteenDaysMs = 14L * 24 * 3_600_000L
-        val endAtMs = state.officialEndMs ?: (state.sensorStartMs + fourteenDaysMs)
-
-        val hoursUntilEnd = (endAtMs - nowMs) / 3_600_000.0
-        if (hoursUntilEnd <= 0.0) return 1.0 // op of voorbij het (geschatte) einde: veiligst volle demping aannemen.
-
-        val tau = durationHours / 5.0
-        return exp(-hoursUntilEnd / tau).coerceIn(0.0, 1.0)
-    }
+    // RONDE 294 — computeLibre3BreakInDecayFactor/computeLibre3BreakOutDecayFactor (de vaste-
+    // tijdschema-gebaseerde inloop-/uitloopdemping van Libre3) en de lerp()-helper die ze
+    // gebruikten, stonden hier (RONDE 283) — verwijderd op verzoek: volledig vervangen door
+    // Libre3Filter.kt's eigen, ruis-gestuurde band (zie applySmoothingIfEnabled() hierboven en
+    // Libre3Filter.kt's klasse-kdoc).
 
     override fun onBind(intent: Intent?): IBinder? = null
 

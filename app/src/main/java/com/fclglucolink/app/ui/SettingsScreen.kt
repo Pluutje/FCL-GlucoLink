@@ -32,12 +32,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,10 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.fclglucolink.app.BuildConfig
@@ -67,7 +63,6 @@ import com.fclglucolink.app.sensor.libre3.Libre3State
 import com.fclglucolink.app.sensor.libre3.Libre3StateStore
 import com.fclglucolink.app.smoothing.Libre3Filter
 import com.fclglucolink.app.smoothing.SmoothingStrength
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -171,25 +166,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
     // 18/08/2026 (editor, RONDE 114) — zie SmoothingStrength's kdoc in
     // KalmanSmoother.kt.
     val smoothingStrength by settings.smoothingStrength.collectAsState(initial = SmoothingStrength.MEDIUM)
-    // 17/08/2026 (editor, RONDE 111, op verzoek voor een instelbare filtering
-    // die de eerste 2 dagen iets heftiger filtert en dan langzaam afbouwt
-    // gedurende de looptijd, met minder gewicht voor dalingen) — zie smoothing/KalmanSmoother.kt's kdoc (het
-    // asymmetrische, alleen-bij-stijgingen "break-in filter") en
-    // BleConnectionService.kt's computeBreakInDecayFactor() voor hoe deze
-    // twee waarden uiteindelijk worden toegepast.
-    val breakInFilterEnabled by settings.breakInFilterEnabled.collectAsState(initial = false)
-    val breakInFilterDurationHours by settings.breakInFilterDurationHours.collectAsState(initial = 24.0)
-    // 24/08/2026 (editor, RONDE 125, op verzoek voor een breakout-filter dat
-    // precies omgekeerd werkt t.o.v. het break-in-filter — na CareSens
-    // Air-meldingen dat sensoren de laatste dagen van hun looptijd weer
-    // instabiel worden) — zie smoothing/KalmanSmoother.kt's klasse-kdoc
-    // (RONDE-125-paragraaf) en BleConnectionService.kt's
-    // computeBreakOutDecayFactor() voor het volledige mechanisme.
+    // RONDE 295 — breakInFilterEnabled/DurationHours en breakOutFilterEnabled/DurationHours (het
+    // algemene, vaste tijdschema voor in-/uitloopdemping, RONDE 111/125) stonden hier — verwijderd:
+    // smoothing/KalmanSmoother.kt's Weak/Medium/Strong-band + ruispoort (zie smooth()'s kdoc)
+    // vervangen dit volledig, continu, zonder instelling.
     // RONDE 274 — libre3FilterEnabled/Alpha/Lead/MaxLead zijn verhuisd naar Libre3SettingsCard.kt
     // (zie die kdoc: de voorheen losse "FSL3 filter"-kaart is daarin samengevoegd), dus hier niet
     // meer nodig.
-    val breakOutFilterEnabled by settings.breakOutFilterEnabled.collectAsState(initial = false)
-    val breakOutFilterDurationHours by settings.breakOutFilterDurationHours.collectAsState(initial = 48.0)
     // 18/08/2026 (editor, RONDE 113, op verzoek om gefilterde data op het
     // hoofdscherm te tonen) — zie AppSettings.kt's kdoc bij Keys.
     // SMOOTHING_SHOW_PIPELINE_ON_MAIN_SCREEN en StatusScreen.kt's
@@ -838,14 +821,16 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     )
                     Text(
                         tr(
-                            "How strongly ALL readings are smoothed, all the " +
-                                "time — separate from the break-in filter below, " +
-                                "which only adds extra damping right after a new " +
-                                "sensor starts.",
-                            "Hoe sterk ALLE metingen voortdurend gefilterd " +
-                                "worden — los van het inloopfilter hieronder, dat " +
-                                "alleen extra demping toevoegt vlak na het " +
-                                "starten van een nieuwe sensor."
+                            "How strongly readings are smoothed. The filter automatically " +
+                                "tightens a bit around your choice when the sensor is noisy at " +
+                                "the moment (including right after a new sensor starts), and " +
+                                "loosens a bit when it is calm — without ever switching to a " +
+                                "different button.",
+                            "Hoe sterk metingen gefilterd worden. Het filter trekt zelf " +
+                                "automatisch iets strakker rond je keuze als de sensor op dat " +
+                                "moment ruizig is (ook vlak na het starten van een nieuwe " +
+                                "sensor), en iets losser als het rustig is — zonder ooit naar " +
+                                "een andere knop over te springen."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary.copy(alpha = if (smoothingEnabled) 1.0f else 0.38f)
@@ -865,186 +850,29 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
 
                     HorizontalDivider()
 
-                    // 17/08/2026 (editor, RONDE 111, op verzoek om dit
-                    // visueel onder "Enable smoothing" in hetzelfde kader te
-                    // plaatsen, en beide uit te grijzen als smoothing uit
-                    // staat) — zelfde Card/Column als hierboven, dus
-                    // geen aparte Card. `enabled = smoothingEnabled` op de
-                    // Switch geeft Material3's automatische uitgrijs-gedrag
-                    // (zie AlarmSettingsScreen.kt's idioom); de labels/
-                    // Slider hieronder grijzen we zelf bij via een expliciete
-                    // content-alpha, aangezien Text/Slider dat niet vanzelf
-                    // doen zoals Switch dat wel doet.
-                    //
-                    // 18/08/2026 (editor, RONDE 114c) — kopje/toelichting/
-                    // switch nu in die volgorde, zie de kdoc hierboven bij
-                    // "Filtering strength".
-                    val breakInDimAlpha = if (smoothingEnabled) 1.0f else 0.38f
-                    Text(
-                        tr("Break-in filter for new sensors", "Inloopfilter voor nieuwe sensoren"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakInDimAlpha)
-                    )
-                    Text(
-                        tr(
-                            "Filters noisy rises more heavily right after a new " +
-                                "physical sensor is started, then eases off over " +
-                                "the duration below. Only affects rises, not " +
-                                "falls — meant to stop break-in noise from " +
-                                "falsely triggering SMB/dosing decisions.",
-                            "Filtert ruizige stijgingen zwaarder vlak na het " +
-                                "starten van een nieuwe fysieke sensor, en bouwt " +
-                                "dat daarna af over de duur hieronder. Werkt " +
-                                "alleen op stijgingen, niet op dalingen — " +
-                                "bedoeld om te voorkomen dat inloopruis ten " +
-                                "onrechte SMB-/doseerbeslissingen triggert."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = breakInDimAlpha)
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Switch(
-                            checked = breakInFilterEnabled,
-                            enabled = smoothingEnabled,
-                            onCheckedChange = { enabled ->
-                                scope.launch { settings.setBreakInFilterEnabled(enabled) }
-                            }
-                        )
-                    }
-                    val breakInDurationInteractive = smoothingEnabled && breakInFilterEnabled
-                    val breakInDurationAlpha = if (breakInDurationInteractive) 1.0f else 0.38f
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            tr("Duration", "Duur"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakInDurationAlpha)
-                        )
-                        Text(
-                            "${breakInFilterDurationHours.roundToInt()}h",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakInDurationAlpha)
-                        )
-                    }
-                    Slider(
-                        value = breakInFilterDurationHours.toFloat().coerceIn(1f, 72f),
-                        onValueChange = { newValue ->
-                            scope.launch { settings.setBreakInFilterDurationHours(newValue.roundToInt().toDouble()) }
-                        },
-                        valueRange = 1f..72f,
-                        steps = 70,
-                        enabled = breakInDurationInteractive
-                    )
-
-                    HorizontalDivider()
-
-                    // 24/08/2026 (editor, RONDE 125, op verzoek voor een
-                    // breakout-filter dat precies omgekeerd werkt t.o.v. het
-                    // break-in-filter — bovenop de gekozen basisinstelling,
-                    // even sterk, in feite een omgekeerde kopie — na CareSens Air-
-                    // meldingen dat sensoren de laatste dagen van hun
-                    // looptijd weer instabiel worden) — zelfde
-                    // kopje/toelichting/switch/duur-opzet als break-in
-                    // hierboven. Enige visuele verschil: de duration-Slider
-                    // is bewust rechts-naar-links getekend (RTL-
-                    // CompositionLocalProvider om ALLEEN de Slider, niet de
-                    // labels ernaast) — op uitdrukkelijk verzoek, zodat
-                    // "langer maken" ook visueel naar links trekken is, als
-                    // duidelijke aanwijzing dat deze duur vanaf het EINDE
-                    // terugtelt i.p.v. vanaf het begin optelt zoals break-in.
-                    val breakOutDimAlpha = if (smoothingEnabled) 1.0f else 0.38f
-                    Text(
-                        tr("Break-out filter for aging sensors", "Uitloopfilter voor verouderende sensoren"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakOutDimAlpha)
-                    )
-                    Text(
-                        tr(
-                            "Mirrors the break-in filter above, but counts down " +
-                                "to a sensor's estimated end of life instead of " +
-                                "up from its start — filtering builds up over " +
-                                "the duration below, right before the estimated " +
-                                "end. Filters both rises and suspicious-looking " +
-                                "dips (an isolated drop not yet confirmed by " +
-                                "further readings); a sustained real decline is " +
-                                "never delayed.",
-                            "Spiegelbeeld van het inloopfilter hierboven, maar " +
-                                "telt af naar het geschatte einde van de " +
-                                "looptijd van een sensor in plaats van op te " +
-                                "tellen vanaf de start — filtering bouwt op " +
-                                "over de duur hieronder, vlak voor het " +
-                                "geschatte einde. Filtert zowel stijgingen als " +
-                                "verdacht uitziende dips (een geïsoleerde daling " +
-                                "die nog niet bevestigd is door verdere " +
-                                "metingen); een aanhoudende echte daling wordt " +
-                                "nooit vertraagd."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = breakOutDimAlpha)
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Switch(
-                            checked = breakOutFilterEnabled,
-                            enabled = smoothingEnabled,
-                            onCheckedChange = { enabled ->
-                                scope.launch { settings.setBreakOutFilterEnabled(enabled) }
-                            }
-                        )
-                    }
-                    val breakOutDurationInteractive = smoothingEnabled && breakOutFilterEnabled
-                    val breakOutDurationAlpha = if (breakOutDurationInteractive) 1.0f else 0.38f
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            tr("Duration", "Duur"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakOutDurationAlpha)
-                        )
-                        Text(
-                            "${breakOutFilterDurationHours.roundToInt()}h",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakOutDurationAlpha)
-                        )
-                    }
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                        Slider(
-                            value = breakOutFilterDurationHours.toFloat().coerceIn(1f, 96f),
-                            onValueChange = { newValue ->
-                                scope.launch { settings.setBreakOutFilterDurationHours(newValue.roundToInt().toDouble()) }
-                            },
-                            valueRange = 1f..96f,
-                            steps = 94,
-                            enabled = breakOutDurationInteractive
-                        )
-                    }
-
-                    HorizontalDivider()
+                    // RONDE 295 — het break-in/break-out-blok dat hier stond (vaste tijdschema's
+                    // voor in-/uitloopdemping, RONDE 111/125, elk met eigen aan/uit-schakelaar en
+                    // duur-slider) is verwijderd: smoothing/KalmanSmoother.kt's Weak/Medium/Strong-
+                    // knop (hierboven) regelt dit nu zelf, continu, op basis van gemeten ruis — zie
+                    // dat bestand's smooth()-kdoc. Geen instelling meer nodig.
 
                     // 18/08/2026 (editor, RONDE 113, op verzoek voor een
                     // extra optie "toon gefilterde data op hoofdscherm", die
                     // meegrijst en uitgeschakeld wordt zodra smoothing uit
                     // staat) — zelfde
-                    // uitgrijs-idioom als de break-in-Switch hierboven:
+                    // uitgrijs-idioom als de vroegere break-in-Switch hierboven:
                     // `enabled = smoothingEnabled` op de Switch zelf,
-                    // handmatige alpha op het label ernaast. Bewust géén
-                    // eigen `breakInFilterEnabled`-afhankelijkheid: dit geldt
-                    // voor de hele smoothing-pijplijn (raw/gekalibreerd/
-                    // gefilterd), niet specifiek voor het break-in-filter.
+                    // handmatige alpha op het label ernaast.
                     //
                     // 18/08/2026 (editor, RONDE 114c) — kopje/toelichting/
                     // switch nu in die volgorde, zie de kdoc hierboven bij
                     // "Filtering strength".
+                    val pipelineDimAlpha = if (smoothingEnabled) 1.0f else 0.38f
                     Text(
                         tr("Show filtered data on main screen", "Toon gefilterde data op hoofdscherm"),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = breakInDimAlpha)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = pipelineDimAlpha)
                     )
                     Text(
                         tr(
@@ -1059,7 +887,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                                 "veranderde."
                         ),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = breakInDimAlpha)
+                        color = MaterialTheme.colorScheme.secondary.copy(alpha = pipelineDimAlpha)
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         Switch(
