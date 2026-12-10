@@ -500,11 +500,24 @@ fun DexcomG6StatusScreen(
             ) {
                 Text("Stop sensor")
             }
+            // RONDE 296 (op verzoek, na onderzoek naar een live-melding "herstart lukte niet") —
+            // was "~5 minuten"; naar 10 minuten verhoogd. Niet omdat 5 minuten in dat specifieke
+            // geval te kort bleek (de meegestuurde logs lieten juist een op-de-letter geslaagde
+            // herstart binnen 5 minuten zien), maar als extra veiligheidsmarge: 10 minuten
+            // garandeert dat er sowieso minstens één volledige transmitter-cyclus (de transmitter
+            // zendt elke ~5 minuten) tussen het loskoppelen en opnieuw bevestigen in valt, ook als
+            // een cyclus net begonnen was op het moment van loskoppelen. Tweede toevoeging: expliciet
+            // benoemen dat de ~2 uur opwarmtijd ERNA normaal is — in dat live-geval werd een
+            // volkomen normale opwarmperiode kennelijk aangezien voor een mislukte herstart.
             Text(
                 "Sends a stop signal to the transmitter. Use this before " +
-                    "physically removing the transmitter to restart a sensor — " +
-                    "wait ~5 minutes after removal before reattaching, then use " +
-                    "\"Start new sensor\" with the code.",
+                    "physically removing the transmitter to restart the same " +
+                    "sensor — wait at least 10 minutes after removal before " +
+                    "reattaching, so a full transmitter cycle has definitely " +
+                    "passed, then use \"Start new sensor\" with the code. " +
+                    "Afterwards the sensor normally needs about 2 hours to warm " +
+                    "up again before real readings return — that's expected, " +
+                    "not a failure.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary
             )

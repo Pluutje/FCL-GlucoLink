@@ -578,6 +578,15 @@ class Libre3Session(
         lastDataAtMs = now
         lastLifeCountSeen = m.lifeCount
         if (m.isValid) {
+            // RONDE 296 (op melding: "last connected update niet bij iedere nieuwe sensor
+            // waarde") — hetzelfde gebrek als CareSens Air en Dexcom G6 ooit hadden (zie hun
+            // eigen RONDE-fixes in CareSensAirDriver.kt/DexcomG6Driver.kt): lastConnectedAtMs
+            // werd hier alleen bij het voltooien van de BLE-handshake gezet
+            // (handleDescriptorWritten()'s CHAR_PATCH_STATUS-tak), dus bleef vastgevroren
+            // zolang de verbinding openbleef. Nu, net als bij die twee andere sensortypes,
+            // bij elke geldige meting bijwerken.
+            state = state.copy(lastConnectedAtMs = now)
+            Libre3StateStore.save(context, slot, state)
             onReading(Reading(now, m.glucoseMgdl.toDouble(), m.rateMgdlPerMin, m.lifeCount, fromBackfill = false))
         } else {
             log("one-minute value ${m.glucoseMgdl} is not valid (life ${m.lifeCount})")

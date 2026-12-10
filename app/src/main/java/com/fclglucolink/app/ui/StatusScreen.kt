@@ -1096,7 +1096,7 @@ private fun CompactSensorSummary(
             val text = if (remainingMin != null) {
                 "Warming up ($remainingMin min remaining)"
             } else {
-                connectionStatusText(connectionState)
+                libre3StatusText(connectionState, libreStateForSummary?.lastConnectedAtMs)
             }
             text to libreStateForSummary?.sensorStartMs
         }
@@ -1639,4 +1639,20 @@ private fun connectionStatusText(state: ConnectionState): String = when (state) 
     is ConnectionState.Connecting -> "Connecting…"
     is ConnectionState.Connected -> "Connected"
     is ConnectionState.Error -> state.message
+}
+
+// RONDE 296 (op melding: "bij de dexcom staat op het hoofdscherm last connected met
+// datum/tijd terwijl bij de fsl alleen connected staat") — zelfde "Last connected
+// dd-MM HH:mm"-prioriteit als dexcomG7StatusText()/accuChekStatusText() hierboven, voor
+// consistentie tussen alle sensortypes op het hoofdscherm. Geen eigen opwarm-/
+// foutafhandeling nodig: de JUGGLUCO_LIBRE3-tak in sensorStatusAndRuntime() checkt
+// de opwarmtijd zelf al (libre3WarmupStatusOverride()) vóórdat deze functie aangeroepen
+// wordt, en ConnectionState.Error/Scanning/Connecting lopen via dezelfde when hieronder.
+private fun libre3StatusText(connectionState: ConnectionState, lastConnectedAtMs: Long?): String = when {
+    connectionState is ConnectionState.Error -> connectionState.message
+    connectionState is ConnectionState.Scanning -> "Searching for sensor…"
+    connectionState is ConnectionState.Connecting -> "Connecting…"
+    lastConnectedAtMs != null ->
+        "Last connected " + SimpleDateFormat("dd-MM HH:mm", Locale.getDefault()).format(Date(lastConnectedAtMs))
+    else -> "Not connected yet"
 }

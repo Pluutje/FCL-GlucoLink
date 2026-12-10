@@ -1,0 +1,11 @@
+Libre 3: "Last connected" op het statusscherm en hoofdscherm werkt nu bij elke nieuwe meting bij, niet meer alleen bij een nieuwe BLE-verbinding.
+
+Hoofdscherm: de Libre 3-kaart toont nu net als de andere sensortypes "Last connected dd-MM HH:mm" in plaats van alleen "Connected".
+
+Dexcom G6: de uitleg bij "Stop sensor" is duidelijker, met 10 (was 5) minuten wachttijd na het loskoppelen en een extra toelichting over de opwarmtijd erna.
+---EN---
+Libre 3: "Last connected" on the status screen and main screen now updates with every new reading, not only on a new BLE connection.
+
+Main screen: the Libre 3 card now shows "Last connected dd-MM HH:mm" like the other sensor types, instead of just "Connected".
+
+Dexcom G6: the "Stop sensor" explanation is clearer, with a 10 (was 5) minute wait after removal and a note that the ~2 hour warmup afterwards is normal.
