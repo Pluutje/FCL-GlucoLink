@@ -1168,6 +1168,11 @@ class DexcomG6Driver(private val slot: SensorSlot) : SensorDriver {
                     // (nu niet meer kloppende) "sensor loopt"-status/warmup-
                     // aftelling toont voor de zojuist gestopte sensor.
                     settings.clearDexcomG6SessionStartConfirmedAtMs(slot)
+                    // RONDE 296 — zie AppSettings.setDexcomG6StopConfirmedAtMs()'s kdoc: dit is het
+                    // signaal waar DexcomG6RestartWizardScreen.kt op wacht vóórdat het "je mag de
+                    // transmitter nu loskoppelen" toont — pas NA deze echte transmitter-bevestiging,
+                    // niet meteen bij het indrukken van de stopknop.
+                    settings.setDexcomG6StopConfirmedAtMs(slot, System.currentTimeMillis())
                 }
                 runCatching { gatt.disconnect() }
                 return

@@ -1,0 +1,3 @@
+Verbeterde start/stop/herstart G6 dialoog.
+---EN---
+Improved G6 start/stop/restart dialog.

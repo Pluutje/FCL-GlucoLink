@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,8 +44,6 @@ import com.fclglucolink.app.sensor.dexcomg6.DexcomG6Protocol
 import com.fclglucolink.app.sensor.dexcomg6.DexcomG6TransmitterType
 import com.fclglucolink.app.sensor.dexcomg6.MINIMUM_WARMUP_SECONDS_ALWAYS
 import com.fclglucolink.app.sensor.dexcomg6.dexcomG6FallbackWarmupSeconds
-import com.fclglucolink.app.startBleConnectionService
-import com.fclglucolink.app.stopBleConnectionService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -87,6 +84,10 @@ fun DexcomG6StatusScreen(
     onBack: () -> Unit,
     onSwitchTransmitter: () -> Unit,
     onStartNewSensor: () -> Unit,
+    // RONDE 296 — vervangt de vroegere losstaande "Stop sensor"-knop/-dialoog/-tekst hieronder:
+    // zie DexcomG6RestartWizardScreen.kt's kdoc voor het volledige stappenplan (stop bevestigen,
+    // loskoppelen, 10 minuten wachten, terugplaatsen).
+    onRestartSensor: () -> Unit,
     onDisconnect: () -> Unit,
     // 10/08/2026 (editor, RONDE 79 — 2-sensoren-architectuur) — nieuw, met
     // Slot A als standaard: zie PairingScreen.kt's identieke kdoc bij zijn
@@ -96,15 +97,6 @@ fun DexcomG6StatusScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = remember { AppSettings(context) }
-    // 09/08/2026 (editor, RONDE 70, op verzoek voor een aparte stop-sensor-
-    // knop die een stopsignaal stuurt, i.p.v. de transmitter te verwijderen,
-    // 5 minuten te wachten en opnieuw te starten)
-    // — zie de kdoc bij het nieuwe DEXCOM_G6_PENDING_STOP_SENSOR_ONLY-
-    // vlaggetje (AppSettings.kt) en het bijbehorende handling-blok in
-    // DexcomG6Driver.kt's runControlSequence(): dit knop-alleen (géén nieuwe
-    // sessie erna) i.t.t. de bestaande "stop-before-start"-combo die al
-    // binnenin "Start new sensor" zit voor het andere scenario.
-    var showStopSensorConfirm by remember { mutableStateOf(false) }
     val connectionState by ConnectionStatusBridge.state(slot).collectAsState()
     val transmitterId by settings.dexcomG6TransmitterId(slot).collectAsState(initial = null)
     val lastConnectedAtMs by settings.dexcomG6LastConnectedAtMs(slot).collectAsState(initial = null)
@@ -478,46 +470,22 @@ fun DexcomG6StatusScreen(
                 color = MaterialTheme.colorScheme.secondary
             )
 
-            // 09/08/2026 (editor, RONDE 70) — zie de klasse-brede kdoc
-            // hierboven bij `showStopSensorConfirm`: expliciete, losstaande
-            // stop-actie (destructief, dus met bevestiging) — voor de
-            // gebruiker die zeker wil weten dat de sensor daadwerkelijk
-            // gestopt is vóórdat ze de transmitter fysiek loskoppelen.
-            //
-            // 22/08/2026 (editor, RONDE 121, op verzoek om de stop-knop
-            // minder opvallend te maken) — sinds deze ronde stopt
-            // "Start new sensor" zelf al automatisch een nog lopende sessie
-            // (zie DexcomG6Driver.kt's runControlSequence()-kdoc), dus deze
-            // losstaande knop is alleen nog nodig voor het uitzonderlijke
-            // geval hierboven beschreven (fysiek loskoppelen zonder meteen
-            // een nieuwe sensor te starten) — niet meer voor het normale
-            // "nieuwe sensor starten"-pad. Van OutlinedButton naar
-            // TextButton: minder visueel gewicht, past bij een actie die nu
-            // vooral nog een noodgreep is i.p.v. een standaardstap.
+            // RONDE 296 — vervangt de vroegere losstaande "Stop sensor"-knop/-bevestigingsdialoog/
+            // -uitlegtekst: dat liet de gebruiker zelf bijhouden of de stop al bevestigd was en
+            // hoe lang te wachten (zie het gesprek dat tot deze ronde leidde — een live-melding
+            // "herstart lukte niet"). Leidt nu naar een stappenplan
+            // (DexcomG6RestartWizardScreen.kt) dat pas "je mag loskoppelen" toont NA de echte
+            // transmitter-bevestiging, de 10-minuten-wachttijd zelf bijhoudt, en na afloop
+            // doorverwijst naar "Start new sensor" voor de code.
             TextButton(
-                onClick = { showStopSensorConfirm = true },
+                onClick = onRestartSensor,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Stop sensor")
+                Text("Restart sensor")
             }
-            // RONDE 296 (op verzoek, na onderzoek naar een live-melding "herstart lukte niet") —
-            // was "~5 minuten"; naar 10 minuten verhoogd. Niet omdat 5 minuten in dat specifieke
-            // geval te kort bleek (de meegestuurde logs lieten juist een op-de-letter geslaagde
-            // herstart binnen 5 minuten zien), maar als extra veiligheidsmarge: 10 minuten
-            // garandeert dat er sowieso minstens één volledige transmitter-cyclus (de transmitter
-            // zendt elke ~5 minuten) tussen het loskoppelen en opnieuw bevestigen in valt, ook als
-            // een cyclus net begonnen was op het moment van loskoppelen. Tweede toevoeging: expliciet
-            // benoemen dat de ~2 uur opwarmtijd ERNA normaal is — in dat live-geval werd een
-            // volkomen normale opwarmperiode kennelijk aangezien voor een mislukte herstart.
             Text(
-                "Sends a stop signal to the transmitter. Use this before " +
-                    "physically removing the transmitter to restart the same " +
-                    "sensor — wait at least 10 minutes after removal before " +
-                    "reattaching, so a full transmitter cycle has definitely " +
-                    "passed, then use \"Start new sensor\" with the code. " +
-                    "Afterwards the sensor normally needs about 2 hours to warm " +
-                    "up again before real readings return — that's expected, " +
-                    "not a failure.",
+                "Guided steps to restart the SAME physical sensor — stop it, " +
+                    "briefly detach the transmitter, then reattach it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary
             )
@@ -530,68 +498,6 @@ fun DexcomG6StatusScreen(
         }
     }
 
-    // 09/08/2026 (editor, RONDE 70) — destructief (beëindigt de lopende
-    // sessie), dus met bevestiging, zelfde patroon als
-    // DexcomG6NewSensorScreen.kt's showActiveSessionWarning-dialoog. Forceert
-    // hier ook meteen een verse verbindpoging (stop+start de service) — zelfde
-    // reden als queueSensorStart() daar: niet tot 5 minuten op de
-    // voorspellende herverbind-cooldown laten wachten voor iets waar de
-    // gebruiker expliciet NU op zit te wachten.
-    //
-    // 09/08/2026 (editor, RONDE 72, na live-test die liet zien dat het
-    // indrukken van "Stop sensor" direct weer "Sending sensor start" in
-    // beeld bracht) — root
-    // cause: `dexcomG6StatusText()` toont "Sending sensor start…" met de
-    // HOOGSTE prioriteit zodra `pendingSensorStartCode` non-null is —
-    // ONGEACHT wat "Stop sensor" zelf doet. Als er (zoals hier) nog een
-    // klaarstaande "nieuwe sensor"-code hing van een eerdere, mislukte
-    // poging, bleef die tekst het scherm dus volledig overheersen: de
-    // gebruiker kon nooit zien of de stop zelf wél lukte, en de app bleef
-    // — heel verwarrend — in feite gewoon de OUDE start-poging blijven
-    // herhalen, ook na fysiek loskoppelen van de transmitter (dat wist een
-    // in de app klaarstaande code namelijk niet — die staat los van de
-    // transmitter zelf). Fix: "Stop sensor" is nu een ECHTE schone-lei-
-    // actie — wist ELKE klaarstaande start-poging (code, stop-before-start-
-    // vlaggetje, faalteller) VOORDAT de stop verstuurd wordt, zodat de
-    // status daarna weer de daadwerkelijke, transmitter-gerapporteerde
-    // toestand toont i.p.v. voor altijd "Sending sensor start…".
-    if (showStopSensorConfirm) {
-        AlertDialog(
-            onDismissRequest = { showStopSensorConfirm = false },
-            title = { Text("Stop sensor?") },
-            text = {
-                Text(
-                    "Sends a stop signal to the transmitter for the current " +
-                        "sensor session, and cancels any pending \"start new " +
-                        "sensor\" code that hasn't gone through yet. Only do " +
-                        "this if you're about to physically remove the " +
-                        "transmitter from the sensor. This does not start a " +
-                        "new sensor — use \"Start new sensor\" for that " +
-                        "afterwards."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showStopSensorConfirm = false
-                    scope.launch {
-                        settings.clearDexcomG6PendingNewSensorCode(slot)
-                        settings.consumeDexcomG6PendingStopBeforeStart(slot)
-                        settings.resetDexcomG6SessionStartFailCount(slot)
-                        settings.setDexcomG6PendingStopSensorOnly(slot, true)
-                        stopBleConnectionService(context)
-                        startBleConnectionService(context)
-                    }
-                }) {
-                    Text("Stop sensor")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showStopSensorConfirm = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
 }
 
 /**

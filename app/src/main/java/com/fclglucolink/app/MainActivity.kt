@@ -113,6 +113,29 @@ class MainActivity : ComponentActivity() {
                         // — met een cooldown van 24 uur zodat een gebruiker
                         // die 'm bewust wegklikt niet bij elke app-start
                         // opnieuw lastiggevallen wordt.
+                        //
+                        // 10/12/2026 (editor, RONDE 296, bevestigd via live-melding — een Samsung
+                        // S24 viel ruim anderhalf uur volledig stil, geen enkele scan/connect,
+                        // alleen herhaalde "Hartslag gestart"-herstarts door ConnectionWatchdog)
+                        // — BELANGRIJKE AANVULLING op de analyse hierboven: `isIgnoringBatteryOptimizations()`
+                        // bleef tijdens het hele incident gewoon `true` (bevestigd in het
+                        // diagnostic-log, vóór én ná het gat). De check hierboven controleert dus
+                        // wél het juiste (de standaard Android-batterij-uitzondering), maar dat
+                        // bleek hier niet de boosdoener. Root cause (bevestigd door de gebruiker
+                        // zelf, ná handmatige controle): Samsung One UI heeft een TWEEDE, volledig
+                        // LOS mechanisme — Instellingen > Batterij en apparaatonderhoud > Batterij >
+                        // "Apps laten slapen (bij niet-gebruik)" — dat GEEN publieke Android-API
+                        // heeft en dus niet via `PowerManager` te detecteren of te controleren is.
+                        // Een app kan daar in terechtkomen TERWIJL de standaard batterij-uitzondering
+                        // keurig "onbeperkt" blijft tonen — precies wat hier gebeurde, en precies
+                        // waarom deze LaunchedEffect het niet kon opvangen. Samsung voegt een app
+                        // kennelijk soms stilzwijgend weer aan die lijst toe ná een update (de
+                        // gebruiker had 'm er niet zelf aan toegevoegd). Er bestaat geen manier om
+                        // dit vanuit de app te detecteren of te herstellen — de gebruiker moet dit
+                        // handmatig controleren/corrigeren in dat Samsung-specifieke scherm. Zie ook
+                        // de kdoc bij `ConnectionWatchdog`/`ServiceHeartbeat` (sensor/ble/) voor de
+                        // technische kant van hoe dit zich uitte (proces herhaaldelijk gekild, de
+                        // 6-minuten-wekker kwam telkens te laat om een scan op gang te krijgen).
                         LaunchedEffect(Unit) {
                             val settings = AppSettings(this@MainActivity)
                             if (!isIgnoringBatteryOptimizations(this@MainActivity)) {

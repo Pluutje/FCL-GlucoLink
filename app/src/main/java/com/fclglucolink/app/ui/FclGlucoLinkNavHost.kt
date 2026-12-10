@@ -99,6 +99,9 @@ private val ROUTE_DEXCOM_G6_SETUP = "$BASE_DEXCOM_G6_SETUP/{slot}"
 // 08/08/2026 (editor, RONDE 56) — zie DexcomG6NewSensorScreen.kt's kdoc.
 private const val BASE_DEXCOM_G6_NEW_SENSOR = "dexcom_g6_new_sensor"
 private val ROUTE_DEXCOM_G6_NEW_SENSOR = "$BASE_DEXCOM_G6_NEW_SENSOR/{slot}"
+// 10/12/2026 (editor, RONDE 296) — zie DexcomG6RestartWizardScreen.kt's kdoc.
+private const val BASE_DEXCOM_G6_RESTART_WIZARD = "dexcom_g6_restart_wizard"
+private val ROUTE_DEXCOM_G6_RESTART_WIZARD = "$BASE_DEXCOM_G6_RESTART_WIZARD/{slot}"
 // 17/08/2026 (editor, RONDE 112) — zie DexcomG7SetupScreen.kt's kdoc, zelfde
 // patroon als BASE_DEXCOM_G6_SETUP hierboven.
 private const val BASE_DEXCOM_G7_SETUP = "dexcom_g7_setup"
@@ -321,6 +324,9 @@ fun FclGlucoLinkNavHost() {
                 onStartNewSensor = {
                     navController.navigate(slotRoute(BASE_DEXCOM_G6_NEW_SENSOR, slot))
                 },
+                onRestartSensor = {
+                    navController.navigate(slotRoute(BASE_DEXCOM_G6_RESTART_WIZARD, slot))
+                },
                 onDisconnect = {
                     stopBleConnectionService(context)
                     // Niet wachten op Service.onDestroy() — direct zichtbare
@@ -426,6 +432,18 @@ fun FclGlucoLinkNavHost() {
             DexcomG6NewSensorScreen(
                 onBack = { navController.popBackStack() },
                 onStarted = { navController.popBackStack() },
+                slot = slot
+            )
+        }
+
+        // 10/12/2026 (editor, RONDE 296) — zie DexcomG6RestartWizardScreen.kt's kdoc.
+        composable(ROUTE_DEXCOM_G6_RESTART_WIZARD) { backStackEntry ->
+            val slot = slotArg(backStackEntry)
+            DexcomG6RestartWizardScreen(
+                onBack = { navController.popBackStack() },
+                onReadyForNewSensorCode = {
+                    navController.navigate(slotRoute(BASE_DEXCOM_G6_NEW_SENSOR, slot))
+                },
                 slot = slot
             )
         }

@@ -1602,6 +1602,57 @@ class AppSettings(private val context: Context) {
         return wasSet
     }
 
+    // RONDE 296 — herstart-wizard (DexcomG6RestartWizardScreen.kt). De bestaande
+    // `dexcomG6PendingStopSensorOnly` hierboven is een get-and-clear vlaggetje (enkel gelezen
+    // door DexcomG6Driver.kt's runControlSequence()), dus de UI kon tot nu toe niet volgen OF het
+    // al verwerkt was. Deze observeerbare variant leest ZONDER te wissen — puur voor de wizard om
+    // "nog aan het stoppen..." te kunnen tonen zolang dit `true` blijft.
+    fun dexcomG6PendingStopSensorOnly(slot: SensorSlot): Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[slotBoolean("dexcom_g6_pending_stop_sensor_only", slot)] ?: false
+    }
+
+    // RONDE 296 — het tijdstip waarop de wizard de stop heeft AANGEVRAAGD (gezet door de UI,
+    // vóórdat `setDexcomG6PendingStopSensorOnly` wordt gezet). Nodig om [dexcomG6StopConfirmedAtMs]
+    // hieronder te kunnen onderscheiden: "wél ooit een stop bevestigd" (kan van een oude, eerdere
+    // herstart zijn) versus "DEZE aangevraagde stop is bevestigd" (stopConfirmedAtMs > dit tijdstip).
+    suspend fun setDexcomG6StopAttemptStartedAtMs(slot: SensorSlot, value: Long) {
+        context.dataStore.edit { prefs -> prefs[slotLong("dexcom_g6_stop_attempt_started_at_ms", slot)] = value }
+    }
+
+    fun dexcomG6StopAttemptStartedAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[slotLong("dexcom_g6_stop_attempt_started_at_ms", slot)]
+    }
+
+    // RONDE 296 — gezet door DexcomG6Driver.kt's runControlSequence() zodra de transmitter de
+    // standalone stop daadwerkelijk bevestigt (`SessionStopRx.ok == true`) — zie de kdoc daar.
+    // Puur voor de herstart-wizard, zodat die pas "je mag nu loskoppelen" toont NA de echte
+    // transmitter-bevestiging, niet meteen bij het indrukken van de knop (zie het gesprek dat tot
+    // deze ronde leidde: te vroeg loskoppelen zou het stopcommando kunnen mislopen).
+    suspend fun setDexcomG6StopConfirmedAtMs(slot: SensorSlot, value: Long) {
+        context.dataStore.edit { prefs -> prefs[slotLong("dexcom_g6_stop_confirmed_at_ms", slot)] = value }
+    }
+
+    fun dexcomG6StopConfirmedAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[slotLong("dexcom_g6_stop_confirmed_at_ms", slot)]
+    }
+
+    // RONDE 296 — het tijdstip waarop de gebruiker in de wizard bevestigt dat de transmitter
+    // daadwerkelijk is losgekoppeld. De 10-minuten-aftelling wordt hieruit herberekend (huidige tijd
+    // min dit tijdstip) i.p.v. met een lopende timer/coroutine bijgehouden — overleeft zo een
+    // gesloten scherm, een gekild proces of een telefoon die in slaap valt, exact het probleem dat
+    // bij de G6-herstart-melding (RONDE 295/296) al eerder boven kwam.
+    suspend fun setDexcomG6TransmitterDetachedAtMs(slot: SensorSlot, value: Long) {
+        context.dataStore.edit { prefs -> prefs[slotLong("dexcom_g6_transmitter_detached_at_ms", slot)] = value }
+    }
+
+    suspend fun clearDexcomG6TransmitterDetachedAtMs(slot: SensorSlot) {
+        context.dataStore.edit { prefs -> prefs.remove(slotLong("dexcom_g6_transmitter_detached_at_ms", slot)) }
+    }
+
+    fun dexcomG6TransmitterDetachedAtMs(slot: SensorSlot): Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[slotLong("dexcom_g6_transmitter_detached_at_ms", slot)]
+    }
+
     suspend fun setDexcomG6BatteryInfo(slot: SensorSlot, voltageA: Int, voltageB: Int, temperatureC: Int, atMs: Long) {
         context.dataStore.edit { prefs ->
             prefs[slotInt("dexcom_g6_voltage_a", slot)] = voltageA
