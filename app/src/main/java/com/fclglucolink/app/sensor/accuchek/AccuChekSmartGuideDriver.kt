@@ -1026,6 +1026,34 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
             val offsetMinutes = ((measurement.timestampMs - sensorStartTimeMs) / 60_000L)
                 .toInt().coerceAtLeast(0)
             highestSequenceSeenThisSession = maxOf(highestSequenceSeenThisSession ?: -1, offsetMinutes)
+            // 14/12/2026 (editor, RONDE 299, bugfix na live-melding — "gat in de
+            // data gevolgd door dubbele data") — [nextSequenceNumber] werd tot nu
+            // toe ALLEEN in [handleRacpResponse] bijgewerkt, dus precies één keer
+            // per verbinding, vlak na de opzet-backfill. Elke live meting die
+            // daarna via notify binnenkwam — soms uren lang, deze sensor
+            // disconnect bewust niet na de opzet (zie [handleRacpResponse]'s
+            // kdoc) — werd niet in die cursor verwerkt. Bij de volgende
+            // herverbinding vroeg de backfill daardoor vanaf een allang
+            // verouderd punt opnieuw op, en kwamen al lang verwerkte metingen
+            // (zelfde waarden, zelfde tijdstempel) een tweede keer binnen —
+            // [data.GlucoseReadingEntity] heeft geen unieke-tijdstempel-check,
+            // dus die kwamen als dubbele rijen in de database terecht. Nu: elke
+            // succesvol geparste meting (ook zonder bruikbare glucosewaarde,
+            // zelfde argument als [highestSequenceSeenThisSession] hierboven)
+            // werkt de cursor direct bij, zodat een herverbinding — hoe lang de
+            // vorige sessie ook duurde — altijd vanaf het laatst geziene punt
+            // verder vraagt.
+            val newNextSequence = offsetMinutes + 1
+            if (newNextSequence > nextSequenceNumber) {
+                nextSequenceNumber = newNextSequence
+                val ctxForSequence = appContext
+                if (ctxForSequence != null) {
+                    scope.launch {
+                        runCatching { AppSettings(ctxForSequence).setAccuChekSmartGuideNextSequence(slot, newNextSequence) }
+                            .onFailure { DiagnosticFileLogger.log("AccuChekSmartGuide: persisting next sequence failed: $it") }
+                    }
+                }
+            }
             measurement.statusFlags?.let {
                 if (!it.isAllClear) DiagnosticFileLogger.log("AccuChekSmartGuide: per-reading status flags=$it")
             }

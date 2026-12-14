@@ -226,20 +226,22 @@ fun PairingScreen(
             }
 
             // 02/10/2026 (editor, RONDE 207, op verzoek) — Accu-Chek
-            // SmartGuide-support is nieuw (Ronde 196+) en tot nu toe alleen
+            // SmartGuide-support was nieuw (Ronde 196+) en toen alleen
             // getest op twee toestellen, allebei NA een eerdere koppeling
-            // met de officiële mySugr-app. Onbekend of een sensor die NOOIT
-            // met mySugr geweest is, zich meteen hier laat koppelen, of eerst
-            // één keer met mySugr moet draaien — zelfde type onzekerheid als
-            // de G7-kdoc elders in dit bestand over "nog niet tegen echte
-            // hardware getest" bij een nieuwe driver. Deze kaart waarschuwt
-            // daar nu vooraf voor i.p.v. de gebruiker pas achteraf, na een
-            // mislukte koppelpoging, te laten uitzoeken of mySugr nodig is.
+            // met de officiële mySugr-app.
+            // 14/12/2026 (editor, RONDE 299, op verzoek — "het lijkt nu wel
+            // te werken, ook Chaim heeft al een keer een SmartGuide succesvol
+            // gebruikt") — ondertussen op meerdere toestellen met succes
+            // gekoppeld en gebruikt. De mySugr-tip blijft staan voor het geval
+            // een sensor die NOOIT met mySugr geweest is zich niet meteen laat
+            // koppelen — dat is nog steeds niet met zekerheid uitgesloten —
+            // maar de kaart waarschuwt niet langer alsof de hele functie
+            // onbeproefd is.
             if (sensorType == SensorType.ACCUCHEK_SMARTGUIDE) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
@@ -251,16 +253,16 @@ fun PairingScreen(
                         Icon(
                             Icons.Filled.Warning,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            "Accu-Chek SmartGuide support is new and not yet " +
-                                "extensively tested. If pairing here doesn't " +
-                                "work, try pairing the sensor once with the " +
-                                "official mySugr app first, then come back " +
-                                "and try again here.",
+                            "Accu-Chek SmartGuide support has worked well on " +
+                                "several phones so far. If pairing here " +
+                                "doesn't work, try pairing the sensor once " +
+                                "with the official mySugr app first, then " +
+                                "come back and try again here.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

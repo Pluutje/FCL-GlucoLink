@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -261,6 +263,10 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
     // 0 = datum (nieuwste eerst, het oude vaste gedrag), 1 = BG-waarde (oplopend). Puur de
     // weergave-volgorde van de "Automatisch"-lijst hieronder; raakt de fit/grafiek niet.
     var sortByValue by rememberSaveable { mutableStateOf(false) }
+    // RONDE 297 — zie het oog-icoon in de topbalk hieronder: standaard (`false`) verbergen de
+    // lijst EN de grafiek punten die onder de 10%-tijdvervalgrens zijn gezakt (zie kdoc verderop
+    // bij [decayEligibleListEntries]); aangezet tonen beide weer alles.
+    var showAllCalibrationPoints by rememberSaveable { mutableStateOf(false) }
 
     // Houd de selectie geldig — als de geselecteerde entry verwijderd is,
     // val terug op de meest recente (zelfde gedrag als AAPS's
@@ -311,6 +317,17 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                 // overheen te leggen, dus dit soort overlap kan hier
                 // structureel niet meer voorkomen.
                 actions = {
+                    // RONDE 297 — zie [showAllCalibrationPoints]'s kdoc hierboven.
+                    IconButton(onClick = { showAllCalibrationPoints = !showAllCalibrationPoints }) {
+                        Icon(
+                            if (showAllCalibrationPoints) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            contentDescription = if (showAllCalibrationPoints) {
+                                tr("Hide faded-out points", "Vervaagde punten verbergen")
+                            } else {
+                                tr("Show all points", "Alle punten tonen")
+                            }
+                        )
+                    }
                     IconButton(onClick = {
                         addErrorText = null
                         // 06/08/2026 (editor, RONDE 47) — startpunt van de
@@ -374,6 +391,24 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
             // 'm content nodig had, niet de daadwerkelijk resterende ruimte,
             // dus werd 'm nooit groter dan zijn eigen inhoud én kon 'm bij
             // veel entries buiten beeld vallen zonder zelf te scrollen).
+            // RONDE 297 (op melding: tabtitel toonde 41 punten, de lijst eronder maar 14, de
+            // grafiek liet de "verdwenen" 27 gewoon vervaagd zien) — hier eenmalig berekend (i.p.v.
+            // verderop binnen de "Automatisch"-tak) zodat de tabtitel, de grafiek EN de lijst altijd
+            // hetzelfde aantal/dezelfde punten tonen. [showAllCalibrationPoints] (oog-icoon in de
+            // topbalk) is de enige uitzondering: zet 'm tijdelijk allemaal terug, inclusief de
+            // vervaagde grafiekpunten — het vervalgedrag zelf (RONDE 292) blijft ongewijzigd, dit is
+            // puur een weergavefilter.
+            val weightContext = remember(listEntries) {
+                listEntries.map { CalibrationEntry(it.id, it.timestampMs, it.fingerstickMgdl, it.sensorMgdlAtPairing) }
+            }
+            val decayEligibleListEntries = remember(listEntries, weightContext, now) {
+                listEntries.filter { le ->
+                    val asEntry = weightContext.first { it.id == le.id }
+                    effectiveWeight(asEntry, weightContext, now) >= TIME_DECAY_FLOOR - 1e-9
+                }
+            }
+            val countedListEntries = if (showAllCalibrationPoints) listEntries else decayEligibleListEntries
+
             CalibrationScatterChart(
                 entries = entries,
                 selectedEntryId = selectedEntryId,
@@ -386,6 +421,8 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                 skippedIds = selection.skipped.keys,
                 now = now,
                 unit = displayUnit,
+                showDecayedPoints = showAllCalibrationPoints,
+                decayEligibleIds = remember(decayEligibleListEntries) { decayEligibleListEntries.map { it.id }.toSet() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(190.dp)
@@ -397,7 +434,7 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
                 Tab(
                     selected = manualTab == 0,
                     onClick = { manualTab = 0 },
-                    text = { Text(tr("Automatic (${listEntries.size})", "Automatisch (${listEntries.size})")) }
+                    text = { Text(tr("Automatic (${countedListEntries.size})", "Automatisch (${countedListEntries.size})")) }
                 )
                 Tab(
                     selected = manualTab == 1,
@@ -421,15 +458,11 @@ fun CalibrationScreen(onBack: () -> Unit, slot: SensorSlot = SensorSlot.A) {
             // gewicht weer boven de 10% zou komen (bv. als een nieuwer punt in hetzelfde gebied wordt
             // uitgevinkt). Punten die nog gewoon op de normale 10%-ondergrens staan (oud maar niet
             // overbodig) blijven zichtbaar — vandaar de kleine marge in de vergelijking hieronder.
-            val weightContext = remember(listEntries) {
-                listEntries.map { CalibrationEntry(it.id, it.timestampMs, it.fingerstickMgdl, it.sensorMgdlAtPairing) }
-            }
-            val visibleListEntries = remember(listEntries, weightContext, now, sortByValue) {
-                val visible = listEntries.filter { le ->
-                    val asEntry = weightContext.first { it.id == le.id }
-                    effectiveWeight(asEntry, weightContext, now) >= TIME_DECAY_FLOOR - 1e-9
-                }
-                if (sortByValue) visible.sortedBy { it.sensorMgdlAtPairing } else visible.sortedByDescending { it.timestampMs }
+            // RONDE 297 — [decayEligibleListEntries]/[countedListEntries] hierboven berekend, hier
+            // alleen nog de weergavevolgorde toepassen.
+            val visibleListEntries = remember(countedListEntries, sortByValue) {
+                if (sortByValue) countedListEntries.sortedBy { it.sensorMgdlAtPairing }
+                else countedListEntries.sortedByDescending { it.timestampMs }
             }
             // RONDE 293 (op verzoek: "de tekst over een pending vingerprik moet blijven staan, of
             // hij moet al in de lijst staan... bij beide sloten") — reactieve lijst van nog niet
@@ -1060,6 +1093,22 @@ private fun CalibrationScatterChart(
     inactive: List<FingerstickListEntry>,
     skippedIds: Set<Long>,
     now: Long,
+    // RONDE 297 (op melding: tabtitel toonde 41 punten, de lijst eronder maar 14 — de grafiek liet
+    // de "verdwenen" 27 dus gewoon zien, alleen vervaagd) — standaard (`false`) laat de grafiek
+    // dezelfde punten weg als de lijst (effectiveWeight onder de TIME_DECAY_FLOOR-drempel), zodat
+    // beide altijd hetzelfde aantal tonen. `true` (via het oog-icoon in de topbalk) toont ze weer
+    // allemaal, inclusief de vervaging — puur een weergavefilter, [entries] blijft ONGEWIJZIGD de
+    // volledige lijst (nodig als context voor zowel de fit-curve als effectiveWeight()'s eigen
+    // redundantie-berekening hieronder, die juist de volledige set als vergelijkingsmateriaal nodig
+    // heeft).
+    showDecayedPoints: Boolean,
+    // RONDE 298 (op melding: "laat in de grafiek nog steeds de uitgevinkte verlopen punten zien
+    // als ster") — [entries]/effectiveWeight() dekt alleen de AANGEVINKTE punten; de grijze
+    // kruisjes (uitgevinkt of auto-overgeslagen) komen uit [inactive]/[skippedIds], een andere
+    // bron met een ander type. Dit is de id-set van de kant van CalibrationScreen (afgeleid van
+    // [decayEligibleListEntries], die WEL alle ids dekt, uitgevinkt of niet) — hiermee kunnen
+    // zowel de kruisjes als de stippen met dezelfde 10%-drempel gefilterd worden.
+    decayEligibleIds: Set<Long>,
     // 13/08/2026 (editor, RONDE 105) — zelfde "plot altijd in mg/dL, alleen
     // de as-TEKST zet om" patroon als GlucoseChart.kt's yAxisValueFormatter:
     // xPx()/yPx()/de gefitte curve/de scatterpunten hieronder blijven
@@ -1218,9 +1267,19 @@ private fun CalibrationScatterChart(
             // Het geselecteerde punt als laatste, zodat het bovenop ligt.
             // RONDE 245 — uitgevinkte en automatisch overgeslagen punten ook tonen, in grijs
             // (ze tellen niet mee in de curve). Volgorde: grijs, actief, geselecteerde als laatste.
-            val greyPoints = inactive.map { it.id to (it.sensorMgdlAtPairing to it.fingerstickMgdl) } +
-                entries.filter { it.id in skippedIds }.map { it.id to (it.sensorMgdlAtPairing to it.fingerstickMgdl) }
-            val activePoints = entries.filter { it.id !in skippedIds }
+            // RONDE 298 — zelfde drempel als [activePoints] hieronder, nu ook op de kruisjes: een
+            // uitgevinkt of auto-overgeslagen punt dat onder de 10%-ondergrens is gezakt, verdwijnt
+            // standaard mee; het oog-icoon (showDecayedPoints) toont ze weer allemaal.
+            val greyPoints = (inactive.map { it.id to (it.sensorMgdlAtPairing to it.fingerstickMgdl) } +
+                entries.filter { it.id in skippedIds }.map { it.id to (it.sensorMgdlAtPairing to it.fingerstickMgdl) })
+                .filter { (id, _) -> showDecayedPoints || id in decayEligibleIds }
+            // RONDE 297 — [entries] blijft de volledige lijst (zie de parameter-kdoc hierboven),
+            // hier pas de weergave filteren zodat effectiveWeight() verderop nog steeds de volle set
+            // als context krijgt.
+            val activePoints = entries.filter { entry ->
+                entry.id !in skippedIds &&
+                    (showDecayedPoints || effectiveWeight(entry, entries, now) >= TIME_DECAY_FLOOR - 1e-9)
+            }
             for ((id, xy) in greyPoints.sortedBy { it.first == selectedEntryId }) {
                 val isSelected = id == selectedEntryId
                 val center = Offset(xPx(xy.first), yPx(xy.second))

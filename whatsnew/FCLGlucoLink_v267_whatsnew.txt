@@ -1,0 +1,5 @@
+Kalibratie: de telling en de grafiek tonen nu consistent dezelfde punten; een nieuw oog-icoon laat desgewenst ook de vervaagde (oudere) punten weer zien.
+Accu-Chek SmartGuide: verbeterde backfill na herverbinden, zodat al verwerkte metingen niet meer dubbel binnenkomen.
+---EN---
+Calibration: the count and the graph now consistently show the same points; a new eye icon can bring the faded-out (older) points back into view.
+Accu-Chek SmartGuide: improved backfill after reconnecting, so already-processed readings no longer come in twice.
