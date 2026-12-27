@@ -23,6 +23,7 @@ import com.fclglucolink.app.sensor.libre3.Libre3LibreViewSession
 import com.fclglucolink.app.sensor.simulator.PersistedSimulatorMode
 import com.fclglucolink.app.smoothing.Libre3FilterStrength
 import com.fclglucolink.app.smoothing.SmoothingStrength
+import com.fclglucolink.app.startBleConnectionService
 import com.fclglucolink.app.ui.AppLanguage
 import com.fclglucolink.app.ui.GlucoseUnit
 import kotlinx.coroutines.flow.Flow
@@ -957,6 +958,20 @@ class AppSettings(private val context: Context) {
             prefs.remove(slotString("dexcom_g6_pending_new_sensor_code", slot))
             prefs[booleanPreferencesKey("pending_cross_type_switch_${slot.suffix}")] = true
         }
+        // RONDE 304 (na live-melding: de achtergronddienst bleek gestopt — door een
+        // app-update, door Bluetooth uit/aan, of iets anders — en het opnieuw kiezen
+        // van een sensortype in de kiezer/pairing-schermen leek dan iets te doen (de
+        // schermen tonen immers meteen de nieuwe instelling), terwijl er in werkelijkheid
+        // niets gebeurde: MainActivity.onCreate() start de dienst alleen bij een koude
+        // app-start, niet bij elke keer dat hier een sensor gekozen wordt. Resultaat:
+        // de gebruiker kon de sensorkeuze net zo vaak herhalen als ze wilde, zonder dat
+        // er ooit weer een scan-/verbindpoging volgde — onzichtbaar, want de UI las haar
+        // eigen weggeschreven instelling gewoon terug en toonde die keurig. Nu: elke keer
+        // dat hier een sensor gekozen wordt, wordt de dienst (opnieuw) gestart — veilig
+        // om te herhalen (startForegroundService()/startService() doen niets geks als de
+        // dienst al draait), en dicht dit gat voor alle bestaande aanroepplekken
+        // (PairingScreen.kt, FclGlucoLinkNavHost.kt, SimulatorSetupScreen.kt) in één keer.
+        startBleConnectionService(context)
     }
 
     /**

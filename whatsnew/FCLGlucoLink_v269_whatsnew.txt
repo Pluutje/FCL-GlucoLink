@@ -1,0 +1,3 @@
+Als de achtergronddienst voor sensorverbindingen onverhoopt gestopt was (bijvoorbeeld na een app-update of Bluetooth uit/aan), startte die niet altijd vanzelf weer op als je een sensortype opnieuw koos; dit gebeurt nu wel bij elke sensorkeuze.
+---EN---
+If the background service for sensor connections had unexpectedly stopped (for example after an app update or toggling Bluetooth), it didn't always restart automatically when re-selecting a sensor type; this now happens on every sensor selection.
