@@ -47,11 +47,12 @@ object SensorEndOfWearScheduler {
         sensorLabel: String,
         sensorEndMs: Long
     ): Long? {
-        // RONDE 274 (op verzoek: "hij moet alleen de eind melding plaatsen bij alle sensoren
-        // (muv de anubis g6) als die aan staat") — gate, zie AppSettings.Keys.END_OF_WEAR_REMINDER_
-        // ENABLED's kdoc. De G6-Anubis-uitzondering zelf zit NIET hier (deze scheduler kent geen
-        // transmitter-types) maar bij de aanroeper, DexcomG6Driver.kt: die roept deze functie voor
-        // een Anubis-transmitter simpelweg niet aan.
+        // RONDE 274 (op verzoek: "hij moet alleen de eind melding plaatsen bij alle sensoren als
+        // die aan staat") — gate, zie AppSettings.Keys.END_OF_WEAR_REMINDER_ENABLED's kdoc.
+        // RONDE 274 voegde hier ook een uitzondering voor een Dexcom G6 Anubis-transmitter toe (bij
+        // de aanroeper, DexcomG6Driver.kt); RONDE 301 draaide die weer terug — DexcomG6Driver.kt
+        // gebruikt voor Anubis de gemiddelde-eind-duur-instelling (dexcomG6ExpectedLifespanDays)
+        // als draagtijd, dus roept deze functie nu altijd aan zodra een draagtijd bekend is.
         // RONDE 277 (op verzoek: "1 keuze voor aan/uit die voor alle sloten en sensoren geldt") —
         // de schakelaar zelf is app-breed geworden (geen slot-parameter meer), dus hier ook zonder
         // slot aangeroepen — elke driver van elk slot respecteert zo automatisch dezelfde ENE

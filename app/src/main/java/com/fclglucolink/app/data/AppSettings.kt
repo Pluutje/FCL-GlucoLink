@@ -836,8 +836,10 @@ class AppSettings(private val context: Context) {
     // ============================================================
 
     // RONDE 277 — zie [presoakEnabled]'s kdoc hierboven, zelfde app-brede vereenvoudiging: was per
-    // slot (Ronde 274), nu één schakelaar voor alle sloten/sensortypes samen (behalve Dexcom G6
-    // Anubis — die uitzondering blijft, zoals altijd, bij de AANROEPER, DexcomG6Driver.kt).
+    // slot (Ronde 274), nu één schakelaar voor alle sloten/sensortypes samen.
+    // RONDE 301 — de Dexcom G6 Anubis-uitzondering die hier eerder stond is weer teruggedraaid:
+    // DexcomG6Driver.kt gebruikt voor Anubis gewoon de gemiddelde-eind-duur-instelling
+    // (dexcomG6ExpectedLifespanDays) als draagtijd, dus die transmitter krijgt nu ook deze melding.
     val endOfWearReminderEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.END_OF_WEAR_REMINDER_ENABLED] ?: true
     }

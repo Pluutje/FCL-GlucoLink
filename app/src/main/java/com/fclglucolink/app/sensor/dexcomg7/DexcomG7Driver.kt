@@ -704,6 +704,19 @@ class DexcomG7Driver(private val slot: SensorSlot) : SensorDriver {
         activeGlucoseRequestJob?.cancel()
         activeGlucoseRequestJob = null
         appContext?.let { PredictiveReconnectAlarm.cancel(it, slot) }
+        // RONDE 303 — zie DexcomG6Driver.kt's identieke toevoeging in
+        // disconnect() voor de volledige kdoc (live-melding: herhaaldelijk
+        // herstarten/van sensor of slot wisselen liet uiteindelijk ELKE
+        // scanpoging mislukken met "scan failed code=2", omdat een scan die
+        // toevallig liep op het moment van disconnect() nooit gestopt werd
+        // en voor altijd bij Android geregistreerd bleef staan).
+        connectScanCallback?.let { callback ->
+            val ctxForScanStop = appContext
+            if (ctxForScanStop != null) {
+                runCatching { bluetoothAdapter(ctxForScanStop)?.bluetoothLeScanner?.stopScan(callback) }
+            }
+        }
+        connectScanCallback = null
         runCatching { bluetoothGatt?.disconnect() }
         runCatching { bluetoothGatt?.close() }
         bluetoothGatt = null

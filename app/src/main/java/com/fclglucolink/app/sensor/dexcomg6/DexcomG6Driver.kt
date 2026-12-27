@@ -504,6 +504,29 @@ class DexcomG6Driver(private val slot: SensorSlot) : SensorDriver {
         statusTickerJob?.cancel()
         keepAliveJob?.cancel()
         appContext?.let { PredictiveReconnectAlarm.cancel(it, slot) }
+        // RONDE 303 (na live-melding: herhaaldelijk herstarten/van sensor of
+        // slot wisselen liet uiteindelijk ELKE scanpoging mislukken met
+        // "scan failed code=2") — CareSensAirDriver.kt stopt in zijn eigen
+        // disconnect() al langer een eventueel nog lopende connect-scan (zie
+        // dat bestand's identieke blok); hier ontbrak dat. Zonder dit bleef
+        // een scan die toevallig liep op het moment van disconnect() (de
+        // gebruiker verlaat een scherm, wisselt van slot/transmitter, breekt
+        // de restart-wizard af, enz.) voor altijd bij Android geregistreerd
+        // staan — `reconnectJob?.cancel()`/`driverScope?.cancel()` stoppen
+        // wel de coroutine die ooit `scanner.stopScan()` zou aanroepen, maar
+        // niet de scan zelf. Android staat maar een beperkt aantal
+        // gelijktijdige scan-registraties per app toe; genoeg van deze
+        // lekken (bijvoorbeeld door een hele dag lang herhaaldelijk
+        // proberen) putten dat op, waarna code=2 blijft terugkomen totdat
+        // Bluetooth uit/aan gaat of de app herstart — ongeacht transmitter,
+        // slot of sensor-code.
+        connectScanCallback?.let { callback ->
+            val ctxForScanStop = appContext
+            if (ctxForScanStop != null) {
+                runCatching { bluetoothAdapter(ctxForScanStop)?.bluetoothLeScanner?.stopScan(callback) }
+            }
+        }
+        connectScanCallback = null
         runCatching { bluetoothGatt?.disconnect() }
         runCatching { bluetoothGatt?.close() }
         bluetoothGatt = null
@@ -1382,28 +1405,22 @@ class DexcomG6Driver(private val slot: SensorSlot) : SensorDriver {
                         // dexcomG6TypicalSensorDays's kdoc), anders de Anubis-terugval
                         // (dexcomG6ExpectedLifespanDays, default 14d) — zelfde bron die
                         // computeBreakOutDecayFactor() elders al voor dit doel gebruikt.
-                        // RONDE 274 (op verzoek: "hij moet alleen de eind melding plaatsen bij
-                        // alle sensoren (muv de anubis g6 want die heeft geen eindtijd)") — een
-                        // Anubis-transmitter heeft geen echt, door de hardware bepaald einde: het
-                        // "einde" hierboven is dan altijd de gebruiker's eigen gok
-                        // (dexcomG6ExpectedLifespanDays), niet iets wat de sensor zelf meldt (zoals
-                        // bij een stock G6/CareSens Air/Libre3/G7/Accu-Chek SmartGuide wél het
-                        // geval is). Daarom hier NIET aanroepen voor Anubis, ongeacht de "Sensor-
-                        // eind-agendaherinnering"-schakelaar (zie SensorEndOfWearScheduler.kt's
-                        // eigen gate — die weet niets van transmitter-types, dus deze uitzondering
-                        // moet hier bij de aanroeper gebeuren).
+                        // RONDE 274 (toen toegevoegd, RONDE 301 weer teruggedraaid op verzoek:
+                        // "dat is verkeerd uitgelegd... bij de anubis hebben we daar nog speciaal
+                        // een instelling voor gemaakt die de gemiddelde eind duur aangeeft") — de
+                        // uitsluiting hieronder gebruikte de Anubis-terugval (dexcomG6ExpectedLifespanDays)
+                        // al om `days` te berekenen, maar sloeg de aanroep daarna toch over voor
+                        // Anubis — precies de instelling die voor dit doel bestaat werd zo nooit
+                        // gebruikt. Nu: altijd aanroepen zodra er een `days`-waarde bekend is
+                        // (gerapporteerd óf de gebruiker's eigen schatting), voor elk
+                        // transmittertype.
                         appContext?.let { ctx ->
                             val days = settings.getDexcomG6TypicalSensorDaysOnce(slot)
                                 ?: settings.getDexcomG6ExpectedLifespanDaysOnce(slot)
-                            val transmitterType = DexcomG6TransmitterType.fromTypicalSensorDays(
-                                settings.getDexcomG6TypicalSensorDaysOnce(slot)
+                            SensorEndOfWearScheduler.scheduleIfNeeded(
+                                ctx, settings, slot, "Dexcom G6",
+                                System.currentTimeMillis() + days * 24L * 60 * 60 * 1000
                             )
-                            if (transmitterType != DexcomG6TransmitterType.ANUBIS) {
-                                SensorEndOfWearScheduler.scheduleIfNeeded(
-                                    ctx, settings, slot, "Dexcom G6",
-                                    System.currentTimeMillis() + days * 24L * 60 * 60 * 1000
-                                )
-                            }
                         }
                         // 09/08/2026 (editor, RONDE 69) — zie
                         // Keys.DEXCOM_G6_LAST_CONFIRMED_SENSOR_CODE's kdoc:

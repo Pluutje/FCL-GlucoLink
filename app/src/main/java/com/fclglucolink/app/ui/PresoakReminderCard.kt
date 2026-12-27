@@ -129,8 +129,23 @@ fun PresoakReminderCard(
     // het OUDE sensor-einde. Nu ook opnieuw plannen zodra de situatie (entries) zelf verandert —
     // beide scheduleIfNeeded-functies zijn al idempotent, dus dit doet niets zolang het berekende
     // moment ongewijzigd blijft.
+    // RONDE 301 (bugfix na live-melding: "er komt nooit een melding, ook al staat de schakelaar
+    // aan") — root cause: [AppSettings.endOfWearReminderEnabled] staat standaard al op `true`
+    // (opt-out, geen eigen toggle-druk nodig), maar de permissie-aanvraag zat tot nu toe ALLEEN
+    // in de Switch's `onCheckedChange` hieronder. Een gebruiker die de schakelaar nooit zelf hoeft
+    // om te zetten (want al aan) kreeg de systeemprompt voor WRITE_CALENDAR dus ook nooit te zien —
+    // deze LaunchedEffect sloeg stil over zodra de permissie ontbrak, voor altijd. Nu: alsnog de
+    // launcher starten als de permissie ontbreekt terwijl de functie (al dan niet standaard)
+    // aanstaat, zodat het openen van dit scherm zelf al om de permissie vraagt.
     LaunchedEffect(entries, endOfWearEnabled, presoakEnabled, presoakHoursSaved) {
-        if (!hasCalendarPermission()) return@LaunchedEffect
+        if (!hasCalendarPermission()) {
+            if (endOfWearEnabled || presoakEnabled) {
+                calendarPermissionLauncher.launch(
+                    arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                )
+            }
+            return@LaunchedEffect
+        }
         if (endOfWearEnabled) scheduleAllEndOfWear()
         if (presoakEnabled) scheduleAllPresoak(presoakHoursSaved)
     }
@@ -174,8 +189,8 @@ fun PresoakReminderCard(
             if (expanded) {
                 Text(
                     tr(
-                        "Puts a silent calendar reminder at the moment a sensor reaches the end of its wear time. Applies to every active sensor (Dexcom G6 with an Anubis transmitter excepted — it has no real end time).",
-                        "Plaatst een stille agendaherinnering op het moment dat een sensor het einde van zijn draagtijd bereikt. Geldt voor elke actieve sensor (Dexcom G6 met een Anubis-transmitter uitgezonderd — die kent geen echte eindtijd)."
+                        "Puts a silent calendar reminder at the moment a sensor reaches the end of its wear time. Applies to every active sensor — for a Dexcom G6 with an Anubis transmitter, this uses the average wear time you set below instead of a real sensor-reported one.",
+                        "Plaatst een stille agendaherinnering op het moment dat een sensor het einde van zijn draagtijd bereikt. Geldt voor elke actieve sensor — bij een Dexcom G6 met een Anubis-transmitter gebeurt dit op basis van de gemiddelde draagtijd die je hieronder instelt, in plaats van een door de sensor zelf gerapporteerde."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary

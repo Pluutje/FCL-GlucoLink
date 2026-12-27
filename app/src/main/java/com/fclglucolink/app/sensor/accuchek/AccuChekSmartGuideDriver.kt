@@ -19,6 +19,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.ParcelUuid
+import android.os.SystemClock
 import com.fclglucolink.app.data.AppSettings
 import com.fclglucolink.app.logging.DiagnosticFileLogger
 import com.fclglucolink.app.sensor.ConnectionState
@@ -105,6 +106,26 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
 
     private var driverScope: CoroutineScope? = null
     private var bluetoothGatt: BluetoothGatt? = null
+    // 20/12/2026 (editor, RONDE 300, op verzoek na live-melding — na een onverwachte disconnect
+    // (status=147) duurde een herverbinding soms duidelijk langer dan de voorspelde cooldown, maar
+    // de log kon niet laten zien WAAR die tijd heenging: in tegenstelling tot DexcomG6Driver.kt
+    // logt deze driver tot nu toe niets tussen "scan gestart" en de eerste characteristic-read
+    // (geen "verbonden", geen "services gevonden"). Zelfde `SystemClock.elapsedRealtime()`-patroon
+    // als DexcomG6Driver.kt's `connectedAtElapsedMs`/`sinceConnectedMs()`, puur diagnostisch — geen
+    // gedragsverandering.
+    @Volatile private var connectedAtElapsedMs: Long = 0L
+
+    private fun sinceConnectedMs(): Long =
+        if (connectedAtElapsedMs > 0L) SystemClock.elapsedRealtime() - connectedAtElapsedMs else -1L
+
+    // RONDE 300 — zelfde helper als DexcomG6Driver.kt/DexcomG7Driver.kt (geen gedeelde module
+    // hiervoor, zie die bestanden), puur om bondState leesbaar te loggen.
+    private fun bondStateName(state: Int): String = when (state) {
+        BluetoothDevice.BOND_NONE -> "geen"
+        BluetoothDevice.BOND_BONDING -> "bezig"
+        BluetoothDevice.BOND_BONDED -> "gekoppeld"
+        else -> state.toString()
+    }
     private var leScanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
     private var connectScanCallback: ScanCallback? = null
@@ -275,6 +296,19 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
     override fun disconnect() {
         userStopped = true
         reconnectJob?.cancel()
+        // RONDE 303 — zie DexcomG6Driver.kt's identieke toevoeging in
+        // disconnect() voor de volledige kdoc (live-melding: herhaaldelijk
+        // herstarten/van sensor of slot wisselen liet uiteindelijk ELKE
+        // scanpoging mislukken met "scan failed code=2", omdat een scan die
+        // toevallig liep op het moment van disconnect() nooit gestopt werd
+        // en voor altijd bij Android geregistreerd bleef staan).
+        connectScanCallback?.let { callback ->
+            val ctxForScanStop = appContext
+            if (ctxForScanStop != null) {
+                runCatching { bluetoothAdapter(ctxForScanStop)?.bluetoothLeScanner?.stopScan(callback) }
+            }
+        }
+        connectScanCallback = null
         runCatching { bluetoothGatt?.disconnect() }
         runCatching { bluetoothGatt?.close() }
         bluetoothGatt = null
@@ -513,12 +547,25 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
 
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> gatt.discoverServices()
+                BluetoothProfile.STATE_CONNECTED -> {
+                    // RONDE 300 — zie kdoc bij [connectedAtElapsedMs]: dit is het ontbrekende
+                    // startpunt waar DexcomG6Driver.kt's "verbonden"-regel ook op logt.
+                    connectedAtElapsedMs = SystemClock.elapsedRealtime()
+                    DiagnosticFileLogger.log("AccuChekSmartGuide: verbonden, bondState=${bondStateName(gatt.device.bondState)}")
+                    gatt.discoverServices()
+                }
                 BluetoothProfile.STATE_DISCONNECTED -> {
-                    DiagnosticFileLogger.log("AccuChekSmartGuide: STATE_DISCONNECTED status=$status device=${gatt.device.address}")
+                    DiagnosticFileLogger.log(
+                        "AccuChekSmartGuide: STATE_DISCONNECTED status=$status device=${gatt.device.address}" +
+                            // RONDE 300 — alleen zinvol als er ook echt een connect is geweest;
+                            // anders staat er een onzinnige "(+<negatief of 0>ms)" bij een scan die
+                            // nooit tot een verbinding kwam.
+                            if (connectedAtElapsedMs > 0L) " (+${sinceConnectedMs()}ms)" else ""
+                    )
                     GattExclusivityGate.release(slot)
                     runCatching { gatt.close() }
                     bluetoothGatt = null
+                    connectedAtElapsedMs = 0L
                     highestSequenceSeenThisSession = null
                     if (userStopped) return
                     _connectionState.value = ConnectionState.Connecting("")
@@ -543,6 +590,9 @@ class AccuChekSmartGuideDriver(private val slot: SensorSlot) : SensorDriver {
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            // RONDE 300 — zie kdoc bij [connectedAtElapsedMs]: dit is het ontbrekende meetpunt
+            // tussen "verbonden" en de eerste characteristic-read.
+            DiagnosticFileLogger.log("AccuChekSmartGuide: services gevonden status=$status (+${sinceConnectedMs()}ms)")
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 _connectionState.value = ConnectionState.Error("Couldn't discover services (status $status).")
                 runCatching { gatt.disconnect() }

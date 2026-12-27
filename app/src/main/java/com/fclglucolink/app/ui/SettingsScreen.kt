@@ -979,7 +979,6 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
             // testsensor-schakelaars nooit hoeven te zien. Zie
             // ui/SensorSelectionScreen.kt voor waar dit daadwerkelijk
             // gefilterd wordt.
-            var expertModeExpanded by remember { mutableStateOf(false) }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -989,9 +988,15 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // RONDE 302 (op verzoek: "verander die kaart in sensor zichtbaarheid en toon
+                    // bij openen gelijk het overzicht") — dit was een dubbele in-/uitklap (eerst de
+                    // "Expertmodus"-kaart zelf openen, dan nog een losse "Sensorzichtbaarheid tonen"
+                    // -knop eronder voordat de schakelaars zichtbaar werden) — overbodig nu de kaart
+                    // zelf al "Sensor visibility" heet en dus al precies zegt wat erin zit. Eén
+                    // in-/uitklap over, de schakelaars verschijnen meteen zodra de kaart opent.
                     var expandedSensorVisibility by remember { mutableStateOf(false) }
                     CollapsibleCardHeader(
-                        tr("Expert mode", "Expertmodus"),
+                        tr("Sensor visibility", "Sensorzichtbaarheid"),
                         expandedSensorVisibility,
                         onToggle = { expandedSensorVisibility = !expandedSensorVisibility }
                     )
@@ -1010,28 +1015,20 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAlarms: () -> Unit, onOpenAbout: ()
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
-                    TextButton(onClick = { expertModeExpanded = !expertModeExpanded }) {
-                        Text(
-                            if (expertModeExpanded) tr("Hide sensor visibility settings", "Sensorzichtbaarheid verbergen")
-                            else tr("Show sensor visibility settings", "Sensorzichtbaarheid tonen")
-                        )
-                    }
-                    if (expertModeExpanded) {
-                        SensorType.entries.forEach { sensor ->
-                            val enabled by settings.isSensorTypeEnabledInPicker(sensor).collectAsState(initial = true)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(sensor.displayName, style = MaterialTheme.typography.bodyMedium)
-                                Switch(
-                                    checked = enabled,
-                                    onCheckedChange = { checked ->
-                                        scope.launch { settings.setSensorTypeEnabledInPicker(sensor, checked) }
-                                    }
-                                )
-                            }
+                    SensorType.entries.forEach { sensor ->
+                        val enabled by settings.isSensorTypeEnabledInPicker(sensor).collectAsState(initial = true)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(sensor.displayName, style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = enabled,
+                                onCheckedChange = { checked ->
+                                    scope.launch { settings.setSensorTypeEnabledInPicker(sensor, checked) }
+                                }
+                            )
                         }
                     }
                     }

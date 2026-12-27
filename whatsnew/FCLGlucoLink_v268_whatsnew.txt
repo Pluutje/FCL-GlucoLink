@@ -1,0 +1,9 @@
+Sensor-eind-agendaherinnering: de agenda-permissie wordt nu ook gevraagd als de melding (standaard) al aanstaat, en werkt nu ook voor een Dexcom G6 met Anubis-transmitter (via de gemiddelde-eind-duur-instelling).
+Accu-Chek SmartGuide: extra tijdlogging rond (her)verbinden, om toekomstige verbindingsonderbrekingen beter te kunnen analyseren.
+Instellingen: "Expertmodus" heet nu "Sensorzichtbaarheid" en toont bij openen direct het overzicht van sensortypes, zonder extra tussenstap.
+Dexcom G6/G7 en Accu-Chek SmartGuide: een vastgelopen scan na veelvuldig wisselen van sensor/slot kon ervoor zorgen dat verbinden daarna helemaal niet meer lukte; dit is opgelost.
+---EN---
+Sensor-end calendar reminder: the calendar permission is now also requested when the reminder is (by default) already on, and it now also works for a Dexcom G6 with an Anubis transmitter (via the average-wear-time setting).
+Accu-Chek SmartGuide: extra connection timing logs, to better diagnose future connection drops.
+Settings: "Expert mode" is now called "Sensor visibility" and shows the list of sensor types right away when opened, without an extra step.
+Dexcom G6/G7 and Accu-Chek SmartGuide: a stuck scan after repeatedly switching sensor/slot could prevent any further connection; this is now fixed.
